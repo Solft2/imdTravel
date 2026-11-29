@@ -1,3 +1,4 @@
+
 package br.ufrn.imd.imdtravel.controller;
 
 import br.ufrn.imd.imdtravel.sales.FlightNotFoundException;
@@ -12,21 +13,27 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class ApiExceptionHandler {
 
-	@ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentNotValidException.class})
-	public ResponseEntity<ApiError> invalidRequest(Exception exception) {
-		return ResponseEntity.badRequest().body(new ApiError("invalid-request"));
-	}
+    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentNotValidException.class})
+    public ResponseEntity<ApiError> invalidRequest(Exception exception) {
+        return ResponseEntity.badRequest().body(new ApiError("invalid-request"));
+    }
 
-	@ExceptionHandler(FlightNotFoundException.class)
-	public ResponseEntity<ApiError> flightNotFound(FlightNotFoundException exception) {
-		return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ApiError("not-found"));
-	}
+    @ExceptionHandler(FlightNotFoundException.class)
+    public ResponseEntity<ApiError> flightNotFound(FlightNotFoundException exception) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ApiError("not-found"));
+    }
 
-	@ExceptionHandler(SoldOutException.class)
-	public ResponseEntity<ApiError> soldOut(SoldOutException exception) {
-		return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiError("sold-out"));
-	}
+    @ExceptionHandler(SoldOutException.class)
+    public ResponseEntity<ApiError> soldOut(SoldOutException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiError("sold-out"));
+    }
 
-	public record ApiError(String error) {
-	}
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ApiError> invalidExchangeResponse(IllegalStateException exception) {
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                .body(new ApiError("invalid-exchange-response"));
+    }
+
+    public record ApiError(String error) {
+    }
 }
