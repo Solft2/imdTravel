@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -14,13 +16,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
 
 import br.ufrn.imd.imdtravel.client.AirlinesHubClient;
 import br.ufrn.imd.imdtravel.client.ExchangeClient;
-import br.ufrn.imd.imdtravel.client.FidelityClient;
 import br.ufrn.imd.imdtravel.context.CorrelationIdContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -32,13 +34,15 @@ class BuyTicketServiceTest {
 
 	private final AirlinesHubClient airlinesHubClient = mock(AirlinesHubClient.class);
 	private final ExchangeClient exchangeClient = mock(ExchangeClient.class);
-	private final FidelityClient fidelityClient = mock(FidelityClient.class);
 	private final SalesRepository salesRepository = mock(SalesRepository.class);
+	private final PendingBonusRepository pendingBonusRepository = mock(PendingBonusRepository.class);
+	private final BonusProcessingService bonusProcessingService = mock(BonusProcessingService.class);
 	private final BuyTicketService service = new BuyTicketService(
 			airlinesHubClient,
 			exchangeClient,
-			fidelityClient,
-			salesRepository);
+			salesRepository,
+			pendingBonusRepository,
+			bonusProcessingService);
 
 	@AfterEach
 	void clearCorrelationId() {
@@ -59,6 +63,7 @@ class BuyTicketServiceTest {
 						OffsetDateTime.parse("2026-11-18T15:30:00-03:00")));
 		when(airlinesHubClient.sellFlight(flightCode, day))
 				.thenReturn(new AirlinesHubClient.SellResponse("txn-1", 19));
+		stubBonusFlow(PendingBonus.State.COMPLETED);
 
 		BuyTicketResponse response = service.buy(new BuyTicketRequest(flightCode, day, "ana"));
 
@@ -69,13 +74,21 @@ class BuyTicketServiceTest {
 		assertFalse(response.degraded());
 		assertEquals(List.of(), response.degradations());
 
-		InOrder order = inOrder(airlinesHubClient, exchangeClient, fidelityClient, salesRepository);
+		InOrder order = inOrder(
+				airlinesHubClient,
+				exchangeClient,
+				pendingBonusRepository,
+				salesRepository,
+				bonusProcessingService);
 		order.verify(airlinesHubClient).getFlight(flightCode, day);
 		order.verify(exchangeClient).getConversion();
 		order.verify(airlinesHubClient).sellFlight(flightCode, day);
-		order.verify(fidelityClient).creditBonus("ana", 350);
+		order.verify(pendingBonusRepository).registerForTransaction(
+				argThat(saleRecord -> "txn-1".equals(saleRecord.transactionId())),
+				eq(350));
 		ArgumentCaptor<SaleRecord> saleCaptor = ArgumentCaptor.forClass(SaleRecord.class);
 		order.verify(salesRepository).add(saleCaptor.capture());
+		order.verify(bonusProcessingService).processBonus(anyString());
 		assertEquals("cid-123", saleCaptor.getValue().correlationId());
 		assertEquals("txn-1", saleCaptor.getValue().transactionId());
 		assertEquals("ana", saleCaptor.getValue().user());
@@ -96,19 +109,20 @@ class BuyTicketServiceTest {
 		assertEquals(List.of("sell-unknown"), response.degradations());
 		assertEquals(0, response.bonus());
 		verify(airlinesHubClient, times(1)).sellFlight(flightCode, day);
-		verify(fidelityClient, never()).creditBonus("ana", 350);
 		verify(salesRepository, never()).add(any(SaleRecord.class));
+		verify(pendingBonusRepository, never())
+				.registerForTransaction(any(SaleRecord.class), anyInt());
+		verify(bonusProcessingService, never()).processBonus(anyString());
 	}
 
 	@Test
-	void recordsConfirmedSaleWhenFidelityCommunicationFails() throws Exception {
+	void returnsPendingDegradationWhenBonusProcessingLeavesBonusPending() throws Exception {
 		String flightCode = "IMD100";
 		String day = "2026-12-01";
 		configureFlightAndConversion(flightCode, day);
 		when(airlinesHubClient.sellFlight(flightCode, day))
 				.thenReturn(new AirlinesHubClient.SellResponse("txn-1", 19));
-		doThrow(new ResourceAccessException("connection timed out"))
-				.when(fidelityClient).creditBonus("ana", 350);
+		stubBonusFlow(PendingBonus.State.PENDING);
 
 		BuyTicketResponse response = service.buy(new BuyTicketRequest(flightCode, day, "ana"));
 
@@ -116,8 +130,46 @@ class BuyTicketServiceTest {
 		assertTrue(response.degraded());
 		assertEquals(List.of("bonus-pending"), response.degradations());
 		assertEquals(350, response.bonus());
+		InOrder order = inOrder(pendingBonusRepository, salesRepository, bonusProcessingService);
+		order.verify(pendingBonusRepository).registerForTransaction(
+				argThat(saleRecord -> "txn-1".equals(saleRecord.transactionId())),
+				eq(350));
+		order.verify(salesRepository).add(argThat(
+				sale -> "txn-1".equals(sale.transactionId())));
+		order.verify(bonusProcessingService).processBonus(anyString());
+	}
+
+	@Test
+	void reportsUnknownBonusAsPendingDegradation() throws Exception {
+		String flightCode = "IMD100";
+		String day = "2026-12-01";
+		configureFlightAndConversion(flightCode, day);
+		when(airlinesHubClient.sellFlight(flightCode, day))
+				.thenReturn(new AirlinesHubClient.SellResponse("txn-1", 19));
+		stubBonusFlow(PendingBonus.State.UNKNOWN);
+
+		BuyTicketResponse response = service.buy(new BuyTicketRequest(flightCode, day, "ana"));
+
+		assertEquals("txn-1", response.transactionId());
+		assertTrue(response.degraded());
+		assertEquals(List.of("bonus-pending"), response.degradations());
 		verify(salesRepository).add(argThat(
 				sale -> "txn-1".equals(sale.transactionId())));
+	}
+
+	private void stubBonusFlow(PendingBonus.State resultState) throws IOException {
+		when(pendingBonusRepository.registerForTransaction(any(SaleRecord.class), eq(350)))
+				.thenAnswer(invocation -> {
+					SaleRecord saleRecord = invocation.getArgument(0);
+					return PendingBonus.pending(saleRecord, 350);
+				});
+		when(bonusProcessingService.processBonus(anyString()))
+				.thenAnswer(invocation -> new PendingBonus(
+						invocation.getArgument(0),
+						"txn-1",
+						"ana",
+						350,
+						resultState));
 	}
 
 	private void configureFlightAndConversion(String flightCode, String day) {
