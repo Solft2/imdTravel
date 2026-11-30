@@ -16,6 +16,32 @@ O projeto utiliza `RestClient` para comunicar-se com os serviços externos
 `airlineshub`, `exchange` e `fidelity`. Um filtro gera ou propaga o
 `X-Correlation-Id` entre as requisições e as vendas.
 
+## Prazo máximo das compras (P1)
+
+As chamadas HTTP externas têm timeouts de conexão e leitura individuais,
+configurados no serviço `imdtravel` pelo Compose:
+
+| Variável | Padrão | Uso |
+|---|---:|---|
+| `HTTP_CONNECT_TIMEOUT_MS` | 100 ms | Limite para estabelecer cada conexão externa |
+| `FLIGHT_READ_TIMEOUT_MS` | 900 ms | Leitura do catálogo de voos |
+| `EXCHANGE_READ_TIMEOUT_MS` | 500 ms | Leitura da cotação |
+| `SELL_READ_TIMEOUT_MS` | 1200 ms | Leitura da confirmação de venda (o `/sell` pode levar até 900 ms) |
+| `FIDELITY_READ_TIMEOUT_MS` | 300 ms | Leitura da resposta do Fidelity |
+
+Mesmo no pior caso, somando conexão e leitura de todas as quatro chamadas
+sequenciais, o tempo de espera por dependências fica limitado a 3,3 s,
+abaixo do teto de 5 s. O aplicativo rejeita configurações cujo orçamento
+acumulado ultrapasse 4 s, reservando pelo menos 1 s para o processamento
+interno. A venda continua sem retry: se a resposta do `/sell` não chega a
+tempo, a aplicação responde com estado desconhecido (`200`), sem registrar uma
+venda não confirmada. Se o Fidelity não responde a tempo, a tentativa fica
+registrada como ambígua na outbox e a compra responde degradada.
+
+O teste `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires` usa um
+servidor HTTP que demora a responder para verificar que o cliente interrompe a
+espera ao atingir o timeout.
+
 ## Equipe
 
 Trabalho realizado em colaboração por:

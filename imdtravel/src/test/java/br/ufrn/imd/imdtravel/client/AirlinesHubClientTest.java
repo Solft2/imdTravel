@@ -30,7 +30,8 @@ class AirlinesHubClientTest {
 	void getsFlightAndMapsResponse() {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-		AirlinesHubClient client = new AirlinesHubClient(builder.build(), properties());
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(restClient, restClient, properties());
 
 		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
 				.andExpect(method(HttpMethod.GET))
@@ -51,7 +52,8 @@ class AirlinesHubClientTest {
 	void postsSellRequestAndMapsResponse() {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-		AirlinesHubClient client = new AirlinesHubClient(builder.build(), properties());
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(restClient, restClient, properties());
 
 		server.expect(requestTo(BASE_URL + "/sell"))
 				.andExpect(method(HttpMethod.POST))
@@ -71,7 +73,8 @@ class AirlinesHubClientTest {
 	void propagatesConflictWhenNoSeatsAreAvailable() {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-		AirlinesHubClient client = new AirlinesHubClient(builder.build(), properties());
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(restClient, restClient, properties());
 
 		server.expect(requestTo(BASE_URL + "/sell"))
 				.andExpect(method(HttpMethod.POST))

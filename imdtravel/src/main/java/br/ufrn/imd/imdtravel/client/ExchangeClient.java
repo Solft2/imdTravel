@@ -6,6 +6,7 @@ import java.net.URI;
 import java.time.OffsetDateTime;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -20,7 +21,9 @@ public class ExchangeClient {
 
     private final URI baseUrl;
 
-    public ExchangeClient(RestClient restClient, ExternalServicesProperties properties) {
+    public ExchangeClient(
+            @Qualifier("exchangeRestClient") RestClient restClient,
+            ExternalServicesProperties properties) {
         this.restClient = restClient;
         this.baseUrl = properties.getExchange().getBaseUrl();
     }

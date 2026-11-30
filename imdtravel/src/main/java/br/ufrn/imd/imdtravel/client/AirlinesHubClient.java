@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.net.URI;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -12,12 +13,17 @@ import org.springframework.web.util.UriComponentsBuilder;
 @Component
 public class AirlinesHubClient {
 
-	private final RestClient restClient;
+	private final RestClient flightRestClient;
+	private final RestClient sellRestClient;
 
 	private final URI baseUrl;
 
-	public AirlinesHubClient(RestClient restClient, ExternalServicesProperties properties) {
-		this.restClient = restClient;
+	public AirlinesHubClient(
+			@Qualifier("flightRestClient") RestClient flightRestClient,
+			@Qualifier("sellRestClient") RestClient sellRestClient,
+			ExternalServicesProperties properties) {
+		this.flightRestClient = flightRestClient;
+		this.sellRestClient = sellRestClient;
 		this.baseUrl = properties.getAirlineshub().getBaseUrl();
 	}
 
@@ -30,7 +36,7 @@ public class AirlinesHubClient {
 				.encode()
 				.toUri();
 
-		return restClient.get()
+		return flightRestClient.get()
 				.uri(uri)
 				.retrieve()
 				.body(FlightResponse.class);
@@ -42,7 +48,7 @@ public class AirlinesHubClient {
 				.build()
 				.toUri();
 
-		return restClient.post()
+		return sellRestClient.post()
 				.uri(uri)
 				.contentType(MediaType.APPLICATION_JSON)
 				.body(new SellRequest(flight, day))
