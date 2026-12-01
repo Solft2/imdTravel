@@ -100,7 +100,44 @@ Para reiniciar o ambiente apagando os dados persistidos antes do teste:
 ./testes.sh --reiniciar
 ```
 
-O script pode incluir o cenário de falha do serviço de fidelidade com:
+### Ponto de partida da Parte 2: medir falhas na versão base
+
+O Compose usa as imagens `parte2` das dependências por padrão. As oito variáveis
+`FAULT_*` são declaradas com valor `0`, portanto as falhas ficam desligadas
+durante os testes funcionais habituais. Para executar os cenários isolados,
+ligando uma falha por vez:
+
+```bash
+./cenario.sh | tee resultados-falhas.csv
+```
+
+O script baixa as imagens das dependências e reconstrói o container local do
+IMDTravel automaticamente. Recria os containers necessários entre cenários,
+mas preserva o volume de vendas. Ele mede duração e status HTTP da compra,
+estoque e vendas antes/depois, além
+da taxa, valores e pontos quando disponíveis. Os quatro cenários cobrem atraso
+em `GET /flight`, omissão da resposta em `POST /sell`, taxa incorreta em
+`GET /convert` e queda do Fidelity em `POST /bonus`. É esperado que a versão
+base não tolere essas falhas; esta etapa mede os efeitos, sem alterar o
+comportamento do IMDTravel.
+
+O runner usa janelas curtas apropriadas ao tipo de falha: 3 s para `/flight`,
+5 s para `/sell`, 0 para a resposta incorreta de `/convert` e 10 s para a queda
+do Fidelity. `MAX_TIME` limita a espera do cliente; deve ser maior que o atraso
+em `/flight`, e também limita a espera quando `/sell` omite a resposta:
+
+```bash
+MAX_TIME=5 ./cenario.sh | tee resultados-falhas.csv
+```
+
+Para executar sem injeção, use as imagens da Parte 1:
+
+```bash
+IMAGE_TAG=baseline docker compose -f docker-compose.hub.yml up -d --wait
+```
+
+O script legado pode também incluir o cenário de falha do serviço de fidelidade
+temporariamente parado com:
 
 ```bash
 ./testes.sh --com-falhas
