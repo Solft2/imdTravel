@@ -109,6 +109,31 @@ class AirlinesHubClientTest {
 		server.verify();
 	}
 
+	@Test
+	void usesDeterministicLocalFlightFallbackOnColdCache() {
+		RestClient.Builder builder = RestClient.builder();
+		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), 30000,
+				"IMD100,IMD200,IMD300",
+				"350.50,420.50,510.50",
+				new BigDecimal("12.25"),
+				java.time.LocalDate.parse("2026-12-01"),
+				7);
+
+		server.expect(requestTo(BASE_URL + "/flight?flight=IMD100&day=2026-12-01"))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(withStatus(HttpStatus.GATEWAY_TIMEOUT));
+
+		FlightFallbackException fallback = assertThrows(
+				FlightFallbackException.class,
+				() -> client.getFlight("IMD100", "2026-12-01"));
+
+		assertEquals(new BigDecimal("350.50"), fallback.response().priceUSD());
+		server.verify();
+	}
+
 	private ExternalServicesProperties properties() {
 		ExternalServicesProperties properties = new ExternalServicesProperties();
 		properties.getAirlineshub().setBaseUrl(URI.create(BASE_URL));

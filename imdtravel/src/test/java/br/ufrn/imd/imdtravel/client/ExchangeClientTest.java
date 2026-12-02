@@ -64,7 +64,9 @@ class ExchangeClientTest {
                 "{\"rate\":4.90,\"asOf\":\"2026-11-18T15:30:00-03:00\"}"
         );
 
-        assertThrows(IllegalStateException.class, client::getConversion);
+        ExchangeFallbackException fallback = assertThrows(
+                ExchangeFallbackException.class, client::getConversion);
+        assertEquals(new BigDecimal("5.50"), fallback.response().rate());
     }
 
     @Test
@@ -73,7 +75,9 @@ class ExchangeClientTest {
                 "{\"rate\":6.20,\"asOf\":\"2026-11-18T15:30:00-03:00\"}"
         );
 
-        assertThrows(IllegalStateException.class, client::getConversion);
+        ExchangeFallbackException fallback = assertThrows(
+                ExchangeFallbackException.class, client::getConversion);
+        assertEquals(new BigDecimal("5.50"), fallback.response().rate());
     }
 
     @Test
@@ -96,6 +100,26 @@ class ExchangeClientTest {
         ExchangeFallbackException fallback = assertThrows(
                 ExchangeFallbackException.class, client::getConversion);
         assertEquals(new BigDecimal("5.25"), fallback.response().rate());
+        server.verify();
+    }
+
+    @Test
+    void usesConfiguredColdFallbackRate() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+
+        server.expect(requestTo(BASE_URL + "/convert"))
+                .andRespond(withSuccess(
+                        "{\"rate\":0,\"asOf\":\"2026-11-18T15:31:00-03:00\"}",
+                        MediaType.APPLICATION_JSON));
+
+        ExchangeClient client = new ExchangeClient(
+                builder.build(), properties(), 30000, new BigDecimal("5.50"));
+
+        ExchangeFallbackException fallback = assertThrows(
+                ExchangeFallbackException.class, client::getConversion);
+
+        assertEquals(new BigDecimal("5.50"), fallback.response().rate());
         server.verify();
     }
 

@@ -26,22 +26,38 @@ public class ExchangeClient {
 
     private final URI baseUrl;
     private final long fallbackMaxAgeMs;
+    private final BigDecimal initialRate;
     private volatile CachedConversion cachedConversion;
 
     public ExchangeClient(
             @Qualifier("exchangeRestClient") RestClient restClient,
             ExternalServicesProperties properties) {
-        this(restClient, properties, 30000);
+        this(restClient, properties, 30000, new BigDecimal("5.50"));
+    }
+
+    public ExchangeClient(
+            RestClient restClient,
+            ExternalServicesProperties properties,
+            long fallbackMaxAgeMs) {
+        this(restClient, properties, fallbackMaxAgeMs, new BigDecimal("5.50"));
     }
 
     @Autowired
     public ExchangeClient(
             @Qualifier("exchangeRestClient") RestClient restClient,
             ExternalServicesProperties properties,
-            @Value("${EXCHANGE_FALLBACK_MAX_AGE_MS:30000}") long fallbackMaxAgeMs) {
+            @Value("${EXCHANGE_FALLBACK_MAX_AGE_MS:30000}") long fallbackMaxAgeMs,
+            @Value("${EXCHANGE_INITIAL_RATE:5.50}") BigDecimal initialRate) {
         this.restClient = restClient;
         this.baseUrl = properties.getExchange().getBaseUrl();
         this.fallbackMaxAgeMs = fallbackMaxAgeMs;
+        if (initialRate == null
+                || initialRate.compareTo(MIN_RATE) < 0
+                || initialRate.compareTo(MAX_RATE) > 0) {
+            throw new IllegalArgumentException(
+                    "EXCHANGE_INITIAL_RATE must be between 5.00 and 6.00.");
+        }
+        this.initialRate = initialRate;
     }
 
     public ConversionResponse getConversion() {
@@ -59,6 +75,12 @@ public class ExchangeClient {
             return response;
         } catch (RestClientException | IllegalStateException exception) {
             CachedConversion cached = cachedConversion;
+            if (cached == null) {
+                cached = new CachedConversion(
+                        new ConversionResponse(initialRate, OffsetDateTime.now()),
+                        Instant.now());
+                cachedConversion = cached;
+            }
             if (cached != null
                     && Duration.between(cached.cachedAt(), Instant.now()).toMillis() <= fallbackMaxAgeMs) {
                 throw new ExchangeFallbackException(cached.response(), exception);

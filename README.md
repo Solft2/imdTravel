@@ -60,6 +60,20 @@ Exchange. Os dados rejeitados por idade não são usados. Quando há fallback,
 a resposta da compra permanece com `degraded: true` e inclui
 `flight-fallback` e/ou `exchange-fallback` em `degradations`.
 
+Se o processo iniciar sem cache, o IMDTravel possui dados locais seguros
+de partida:
+
+- O catálogo usa `CATALOG_FLIGHTS`, `CATALOG_BASE_PRICES`,
+  `CATALOG_PRICE_STEP_PER_DAY`, `CATALOG_START_DATE` e `CATALOG_DAYS` para
+  calcular o preço determinístico do par voo/dia.
+- O Exchange usa `EXCHANGE_INITIAL_RATE` como cotação inicial, limitado a
+  `[5.00, 6.00]`.
+
+Esses dados são registrados como fallback no mesmo instante em que são
+utilizados e são rejeitados após `FLIGHT_FALLBACK_MAX_AGE_MS` ou
+`EXCHANGE_FALLBACK_MAX_AGE_MS`. Isso cobre uma inicialização fria sem permitir
+dados antigos além da idade máxima configurada.
+
 ## Fidelidade e entrega de bônus (P5)
 
 Toda venda confirmada cria um registro persistente na outbox de bônus antes de
