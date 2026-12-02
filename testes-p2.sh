@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Testes funcionais de tolerância a falhas da Parte 2 (P1–P5).
+# Testes funcionais de tolerância a falhas da Parte 2 (P1–P6).
 # Recria containers, mas não apaga o volume persistente de vendas.
 #
 # Uso: ./testes-p2.sh
@@ -263,22 +263,24 @@ check_less_than_five_seconds "P1: falha em GET /flight" "$REQUEST_SECONDS"
 clear_fault airlineshub || exit 1
 
 echo
-echo "== P2. Cotação inválida não vende nem registra a passagem"
+echo "== P2/P6. Cotação inválida usa fallback válido antes de vender"
 set_fault convert exchange || exit 1
 SEATS_BEFORE="$(available_seats "$FLIGHT" "$DAY")" || exit 1
 SALES_BEFORE="$(sales_total)" || exit 1
 USER_ID="p2-convert-$(date +%s)-$$"
 buy_ticket convert "$FLIGHT" "$DAY" "$USER_ID" "$USER_ID-cid"
 check_less_than_five_seconds "P1: falha em GET /convert" "$REQUEST_SECONDS"
-if [ "$HTTP_STATUS" = 201 ]; then
-    report_failure "P2: cotação inválida não foi aceita"
-else
-    report_success "P2: cotação inválida não foi aceita (HTTP $HTTP_STATUS)"
-fi
+check_equal "P2/P6: compra continua possível com a cotação de fallback" "$HTTP_STATUS" 201
+check_json "P2: cotação usada e valor derivado permanecem válidos" "$TMP/convert.json" \
+    '.rate >= 5 and .rate <= 6 and (.valueBRL - (.valueUSD * .rate)) >= -0.0051 and (.valueBRL - (.valueUSD * .rate)) <= 0.0051'
+check_json "P6: resposta declara o fallback do Exchange" "$TMP/convert.json" \
+    '.degraded == true and (.degradations | index("exchange-fallback") != null)'
 SEATS_AFTER="$(available_seats "$FLIGHT" "$DAY")" || exit 1
 SALES_AFTER="$(sales_total)" || exit 1
-check_equal "P2: estoque não mudou" "$SEATS_AFTER" "$SEATS_BEFORE"
-check_equal "P2: nenhuma venda foi registrada" "$SALES_AFTER" "$SALES_BEFORE"
+check_equal "P2/P6: uma venda válida consumiu exatamente um assento" \
+    "$((SEATS_BEFORE - SEATS_AFTER))" 1
+check_equal "P2/P6: compra confirmada foi persistida" \
+    "$((SALES_AFTER - SALES_BEFORE))" 1
 clear_fault exchange || exit 1
 
 echo
@@ -366,6 +368,30 @@ else
     report_failure "P5: bônus não foi confirmado exatamente uma vez após a recuperação"
     docker compose logs --no-color --since=5m imdtravel 2>&1 | tail -50 >&2
 fi
+
+echo
+echo "== P6. Compra possível com o catálogo lento"
+USER_ID="p2-p6-seed-$(date +%s)-$$"
+buy_ticket p6-seed "$FLIGHT" "$DAY" "$USER_ID" "$USER_ID-cid"
+check_equal "P6: dados válidos do catálogo foram carregados" "$HTTP_STATUS" 201
+SEED_PRICE="$(jq -er '.valueUSD | numbers' "$TMP/p6-seed.json" 2>/dev/null || true)"
+SALES_BEFORE="$(sales_total)" || exit 1
+set_fault flight airlineshub || exit 1
+USER_ID="p2-p6-flight-$(date +%s)-$$"
+buy_ticket p6-flight "$FLIGHT" "$DAY" "$USER_ID" "$USER_ID-cid"
+check_equal "P6: compra continua possível com GET /flight lento" "$HTTP_STATUS" 201
+check_less_than_five_seconds "P1/P6: compra com catálogo lento" "$REQUEST_SECONDS"
+check_json "P6: resposta declara o fallback do catálogo" "$TMP/p6-flight.json" \
+    '.degraded == true and (.degradations | index("flight-fallback") != null)'
+if [ -n "$SEED_PRICE" ] && jq -e --argjson price "$SEED_PRICE" \
+        '.valueUSD == $price' "$TMP/p6-flight.json" >/dev/null 2>&1; then
+    report_success "P6: preço corresponde ao dado válido previamente carregado"
+else
+    report_failure "P6: preço não corresponde ao dado válido previamente carregado"
+fi
+SALES_AFTER="$(sales_total)" || exit 1
+check_equal "P6: compra degradada foi persistida" "$((SALES_AFTER - SALES_BEFORE))" 1
+clear_fault airlineshub || exit 1
 
 echo
 printf 'Resumo: %s passaram, %s falharam\n' "$PASS" "$FAIL"

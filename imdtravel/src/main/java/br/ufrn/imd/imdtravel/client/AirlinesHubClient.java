@@ -31,6 +31,7 @@ public class AirlinesHubClient {
 	private final java.math.BigDecimal catalogPriceStep;
 	private final java.time.LocalDate catalogStartDate;
 	private final int catalogDays;
+	private final int catalogSeats;
 	private final Map<String, CachedFlight> flightCache = new ConcurrentHashMap<>();
 
 	public AirlinesHubClient(
@@ -46,7 +47,8 @@ public class AirlinesHubClient {
 				"350.50,420.50,510.50",
 				new BigDecimal("12.25"),
 				java.time.LocalDate.parse("2026-12-01"),
-				7);
+				7,
+				20);
 	}
 
 	public AirlinesHubClient(
@@ -63,7 +65,31 @@ public class AirlinesHubClient {
 				"350.50,420.50,510.50",
 				new BigDecimal("12.25"),
 				java.time.LocalDate.parse("2026-12-01"),
-				7);
+				7,
+				20);
+	}
+
+	public AirlinesHubClient(
+			RestClient flightRestClient,
+			RestClient sellRestClient,
+			ExternalServicesProperties properties,
+			long fallbackMaxAgeMs,
+			String catalogFlights,
+			String catalogBasePrices,
+			BigDecimal catalogPriceStep,
+			java.time.LocalDate catalogStartDate,
+			int catalogDays) {
+		this(
+				flightRestClient,
+				sellRestClient,
+				properties,
+				fallbackMaxAgeMs,
+				catalogFlights,
+				catalogBasePrices,
+				catalogPriceStep,
+				catalogStartDate,
+				catalogDays,
+				20);
 	}
 
 	@Autowired
@@ -76,7 +102,14 @@ public class AirlinesHubClient {
 			@Value("${CATALOG_BASE_PRICES:350.50,420.50,510.50}") String catalogBasePrices,
 			@Value("${CATALOG_PRICE_STEP_PER_DAY:12.25}") BigDecimal catalogPriceStep,
 			@Value("${CATALOG_START_DATE:2026-12-01}") java.time.LocalDate catalogStartDate,
-			@Value("${CATALOG_DAYS:7}") int catalogDays) {
+			@Value("${CATALOG_DAYS:7}") int catalogDays,
+			@Value("${CATALOG_SEATS:20}") int catalogSeats) {
+		if (fallbackMaxAgeMs < 0) {
+			throw new IllegalArgumentException("FLIGHT_FALLBACK_MAX_AGE_MS must not be negative.");
+		}
+		if (catalogSeats < 0) {
+			throw new IllegalArgumentException("CATALOG_SEATS must not be negative.");
+		}
 		this.flightRestClient = flightRestClient;
 		this.sellRestClient = sellRestClient;
 		this.baseUrl = properties.getAirlineshub().getBaseUrl();
@@ -86,6 +119,7 @@ public class AirlinesHubClient {
 		this.catalogPriceStep = catalogPriceStep;
 		this.catalogStartDate = catalogStartDate;
 		this.catalogDays = catalogDays;
+		this.catalogSeats = catalogSeats;
 	}
 
 	public FlightResponse getFlight(String flight, String day) {
@@ -105,15 +139,18 @@ public class AirlinesHubClient {
 			if (response == null) {
 				throw new IllegalStateException("AirlinesHub retornou um voo vazio.");
 			}
-			if (response.priceUSD() == null
-					|| response.priceUSD().compareTo(BigDecimal.ZERO) < 0) {
-				throw new IllegalStateException("AirlinesHub retornou um preço de voo inválido.");
+			if (!flight.equals(response.flight())
+					|| !day.equals(response.day())
+					|| response.priceUSD() == null
+					|| response.priceUSD().signum() <= 0
+					|| response.seatsAvailable() < 0) {
+				throw new IllegalStateException("AirlinesHub retornou dados de voo inválidos.");
 			}
 			flightCache.put(flight + "|" + day, new CachedFlight(response, Instant.now()));
 			return response;
 		} catch (RestClientException | IllegalStateException exception) {
-			if (exception instanceof HttpClientErrorException.NotFound) {
-				throw (HttpClientErrorException.NotFound) exception;
+			if (exception instanceof HttpClientErrorException) {
+				throw exception;
 			}
 			CachedFlight cached = flightCache.get(flight + "|" + day);
 			if (cached == null) {
@@ -123,12 +160,19 @@ public class AirlinesHubClient {
 					flightCache.put(flight + "|" + day, cached);
 				}
 			}
-			if (cached != null
-					&& Duration.between(cached.cachedAt(), Instant.now()).toMillis() <= fallbackMaxAgeMs) {
+			if (cached != null && isWithinFallbackAge(cached.cachedAt())) {
 				throw new FlightFallbackException(cached.response(), exception);
 			}
 			throw exception;
 		}
+	}
+
+	private boolean isWithinFallbackAge(Instant cachedAt) {
+		if (fallbackMaxAgeMs == 0) {
+			return false;
+		}
+		Duration age = Duration.between(cachedAt, Instant.now());
+		return !age.isNegative() && age.compareTo(Duration.ofMillis(fallbackMaxAgeMs)) <= 0;
 	}
 
 	private FlightResponse createLocalCatalogFallback(String flight, String day) {
@@ -156,7 +200,10 @@ public class AirlinesHubClient {
 					BigDecimal basePrice = new BigDecimal(basePrices[index].trim());
 					BigDecimal price = basePrice.add(
 							catalogPriceStep.multiply(BigDecimal.valueOf(dayIndex)));
-					return new FlightResponse(flight, day, price, 20);
+					if (price.signum() <= 0) {
+						return null;
+					}
+					return new FlightResponse(flight, day, price, catalogSeats);
 				} catch (RuntimeException exception) {
 					return null;
 				}

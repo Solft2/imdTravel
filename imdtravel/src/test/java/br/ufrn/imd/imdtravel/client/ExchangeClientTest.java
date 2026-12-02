@@ -9,6 +9,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
@@ -22,13 +23,11 @@ class ExchangeClientTest {
 
     private static final String BASE_URL = "http://exchange:8080";
     private static final OffsetDateTime AS_OF =
-            OffsetDateTime.parse("2026-11-18T15:30:00-03:00");
+            OffsetDateTime.now().minusSeconds(1);
 
     @Test
     void getsConversionAndMapsResponse() {
-        ExchangeClient client = createClient(
-                "{\"rate\":5.25,\"asOf\":\"2026-11-18T15:30:00-03:00\"}"
-        );
+        ExchangeClient client = createClient(conversionJson("5.25", AS_OF));
 
         ExchangeClient.ConversionResponse response = client.getConversion();
 
@@ -38,9 +37,7 @@ class ExchangeClientTest {
 
     @Test
     void acceptsMinimumRate() {
-        ExchangeClient client = createClient(
-                "{\"rate\":5.00,\"asOf\":\"2026-11-18T15:30:00-03:00\"}"
-        );
+        ExchangeClient client = createClient(conversionJson("5.00", AS_OF));
 
         ExchangeClient.ConversionResponse response = client.getConversion();
 
@@ -49,9 +46,7 @@ class ExchangeClientTest {
 
     @Test
     void acceptsMaximumRate() {
-        ExchangeClient client = createClient(
-                "{\"rate\":6.00,\"asOf\":\"2026-11-18T15:30:00-03:00\"}"
-        );
+        ExchangeClient client = createClient(conversionJson("6.00", AS_OF));
 
         ExchangeClient.ConversionResponse response = client.getConversion();
 
@@ -60,9 +55,7 @@ class ExchangeClientTest {
 
     @Test
     void rejectsRateBelowMinimum() {
-        ExchangeClient client = createClient(
-                "{\"rate\":4.90,\"asOf\":\"2026-11-18T15:30:00-03:00\"}"
-        );
+        ExchangeClient client = createClient(conversionJson("4.90", AS_OF));
 
         ExchangeFallbackException fallback = assertThrows(
                 ExchangeFallbackException.class, client::getConversion);
@@ -71,9 +64,7 @@ class ExchangeClientTest {
 
     @Test
     void rejectsRateAboveMaximum() {
-        ExchangeClient client = createClient(
-                "{\"rate\":6.20,\"asOf\":\"2026-11-18T15:30:00-03:00\"}"
-        );
+        ExchangeClient client = createClient(conversionJson("6.20", AS_OF));
 
         ExchangeFallbackException fallback = assertThrows(
                 ExchangeFallbackException.class, client::getConversion);
@@ -86,12 +77,10 @@ class ExchangeClientTest {
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 
         server.expect(requestTo(BASE_URL + "/convert"))
-                .andRespond(withSuccess(
-                        "{\"rate\":5.25,\"asOf\":\"2026-11-18T15:30:00-03:00\"}",
-                        MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess(conversionJson("5.25", AS_OF), MediaType.APPLICATION_JSON));
         server.expect(requestTo(BASE_URL + "/convert"))
                 .andRespond(withSuccess(
-                        "{\"rate\":0,\"asOf\":\"2026-11-18T15:31:00-03:00\"}",
+                        conversionJson("0", OffsetDateTime.now()),
                         MediaType.APPLICATION_JSON));
 
         ExchangeClient client = new ExchangeClient(builder.build(), properties(), 30000);
@@ -100,6 +89,52 @@ class ExchangeClientTest {
         ExchangeFallbackException fallback = assertThrows(
                 ExchangeFallbackException.class, client::getConversion);
         assertEquals(new BigDecimal("5.25"), fallback.response().rate());
+        server.verify();
+    }
+
+    @Test
+    void doesNotUseRateWhoseSourceTimestampIsOlderThanMaxAge() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        OffsetDateTime staleAsOf = OffsetDateTime.now().minus(Duration.ofSeconds(1));
+
+        server.expect(requestTo(BASE_URL + "/convert"))
+                .andRespond(withSuccess(conversionJson("5.25", staleAsOf), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(BASE_URL + "/convert"))
+                .andRespond(withSuccess(
+                        conversionJson("0", OffsetDateTime.now()),
+                        MediaType.APPLICATION_JSON));
+
+        ExchangeClient client = new ExchangeClient(builder.build(), properties(), 10);
+
+        client.getConversion();
+
+        assertThrows(IllegalStateException.class, client::getConversion);
+        server.verify();
+    }
+
+    @Test
+    void usesFallbackWhenConversionHasNoSourceTimestamp() {
+        ExchangeClient client = createClient("{\"rate\":5.25}");
+
+        ExchangeFallbackException fallback = assertThrows(
+                ExchangeFallbackException.class, client::getConversion);
+        assertEquals(new BigDecimal("5.50"), fallback.response().rate());
+    }
+
+    @Test
+    void zeroFallbackAgeDisablesColdFallback() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(BASE_URL + "/convert"))
+                .andRespond(withSuccess(
+                        conversionJson("0", OffsetDateTime.now()),
+                        MediaType.APPLICATION_JSON));
+
+        ExchangeClient client = new ExchangeClient(
+                builder.build(), properties(), 0, new BigDecimal("5.50"));
+
+        assertThrows(IllegalStateException.class, client::getConversion);
         server.verify();
     }
 
@@ -138,5 +173,9 @@ class ExchangeClientTest {
         ExternalServicesProperties properties = new ExternalServicesProperties();
         properties.getExchange().setBaseUrl(URI.create(BASE_URL));
         return properties;
+    }
+
+    private static String conversionJson(String rate, OffsetDateTime asOf) {
+        return "{\"rate\":" + rate + ",\"asOf\":\"" + asOf + "\"}";
     }
 }

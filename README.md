@@ -61,13 +61,16 @@ O preço em cache é separado por voo e dia. O cache da cotação é global por
 Exchange. Os dados rejeitados por idade não são usados. Quando há fallback,
 a resposta da compra permanece com `degraded: true` e inclui
 `flight-fallback` e/ou `exchange-fallback` em `degradations`.
+Para voos, a idade começa quando a resposta válida é recebida; para câmbio, é
+medida desde o `asOf` informado pelo Exchange, não desde a leitura local.
+Configurar a idade máxima como `0` desativa o fallback daquele dado.
 
 Se o processo iniciar sem cache, o IMDTravel possui dados locais seguros
 de partida:
 
 - O catálogo usa `CATALOG_FLIGHTS`, `CATALOG_BASE_PRICES`,
-  `CATALOG_PRICE_STEP_PER_DAY`, `CATALOG_START_DATE` e `CATALOG_DAYS` para
-  calcular o preço determinístico do par voo/dia.
+  `CATALOG_PRICE_STEP_PER_DAY`, `CATALOG_START_DATE`, `CATALOG_DAYS` e
+  `CATALOG_SEATS` para calcular os dados determinísticos do par voo/dia.
 - O Exchange usa `EXCHANGE_INITIAL_RATE` como cotação inicial, limitado a
   `[5.00, 6.00]`.
 
@@ -113,17 +116,18 @@ propagado no POST. Ela resolve o cenário de conexão encerrada pela falha
 Falhas ambíguas que não podem ser reconciliadas pelo ledger continuam exigindo
 intervenção; sem idempotência no Fidelity, não há retry seguro nesses casos.
 
-## Rastreabilidade das propriedades P1–P5
+## Rastreabilidade das propriedades P1–P6
 
 | Propriedade | Estratégia / padrão adotado | Código | Evidência |
 |---|---|---|---|
 | **P1 – Prazo total** | Timeouts por chamada, com orçamento agregado e margem para processamento interno | [`RestClientConfig.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/config/RestClientConfig.java) | `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires`, `#acceptsTimeoutsWithinTheFourSecondExternalBudget`, `#rejectsTimeoutsThatExceedTheFourSecondExternalBudget`; `./testes-p2.sh` mede respostas com dependências pausadas e falhas injetadas |
-| **P2 – Nenhum valor inválido** | Validação defensiva da cotação no intervalo contratual [5.00, 6.00], antes de vender | [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `ExchangeClientTest#rejectsRateBelowMinimum`, `#rejectsRateAboveMaximum`; `BuyTicketServiceTest#rejectsInvalidExchangeRateBeforeSellingOrRecording` |
+| **P2 – Nenhum valor inválido** | Validar a cotação no intervalo contratual [5.00, 6.00]; quando inválida, usar apenas fallback válido ou não vender | [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `ExchangeClientTest#rejectsRateBelowMinimum`, `#rejectsRateAboveMaximum`; `BuyTicketServiceTest#rejectsInvalidExchangeRateBeforeSellingOrRecording`; `./testes-p2.sh` |
 | **P3 – No máximo um assento** | Uma única tentativa de `/sell`; em resultado incerto, informar `sell-unknown`, sem retry nem registro de venda | [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketServiceTest#returnsUnknownSaleWhenSellCommunicationFailsWithoutRetryingOrRecording`, `#returnsUnknownSaleWhenSellConnectionClosesAfterTheSale`; `BuyTicketControllerTest#returnsOkWhenSaleOutcomeIsUnknown` |
 | **P4 – Resposta honesta** | Distinguir venda confirmada (`201`) de resultado desconhecido (`200`); sinalizar compra degradada e motivo | [`BuyTicketController.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/controller/BuyTicketController.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketControllerTest#returnsCreatedWhenSaleIsConfirmed`, `#returnsOkWhenSaleOutcomeIsUnknown`; `BuyTicketServiceTest#returnsPendingDegradationWhenBonusProcessingLeavesBonusPending`, `#reportsUnknownBonusAsUnknownDegradation` |
 | **P5 – Fidelity não essencial** | Outbox persistente, retry pré-entrega e reconciliação do ledger por correlation ID antes de repetir uma entrega ambígua | [`PendingBonusRepository.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/PendingBonusRepository.java), [`BonusProcessingService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BonusProcessingService.java), [`FidelityClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/FidelityClient.java) | `FidelityClientTest#getsPointsLedgerForUser`, `BonusProcessingServiceTest#completesAmbiguousDeliveryWithoutResendingWhenLedgerContainsCorrelationId`, `#retriesAfterThePointsLedgerConfirmsAnAbruptlyClosedRequestWasNotApplied`; `./testes-p2.sh` |
+| **P6 – Compra possível sob Tempo e Resposta** | Cache por voo/data e cotação validada, limites de idade e dados determinísticos locais para inicialização fria | [`AirlinesHubClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/AirlinesHubClient.java), [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `AirlinesHubClientTest#doesNotUseExpiredCachedFlightFallback`, `ExchangeClientTest#doesNotUseRateWhoseSourceTimestampIsOlderThanMaxAge`, `BuyTicketServiceTest#completesWithCatalogAndExchangeFallbackData`; `./testes-p2.sh` |
 
-### Parâmetros de tolerância (P1–P5)
+### Parâmetros de tolerância (P1–P6)
 
 | Parâmetro | Padrão | Justificativa |
 |---|---:|---|
@@ -138,8 +142,8 @@ intervenção; sem idempotência no Fidelity, não há retry seguro nesses casos
 P2 usa os limites contratuais do Exchange (5.00 e 6.00); P3 não configura
 retry de `/sell` porque o AirlinesHub não oferece idempotência; P4 usa status
 HTTP e degradações explícitas. `RestClientConfig` rejeita timeouts individuais
-não positivos e qualquer orçamento agregado acima de 4 s. P6 e P7 ainda não
-fazem parte deste marco P1–P5.
+não positivos e qualquer orçamento agregado acima de 4 s. P7 permanece fora do
+escopo implementado neste marco.
 
 ## Equipe
 
@@ -207,6 +211,7 @@ O script `testes-p1.sh` verifica o sistema executando requisições reais ao
 - crédito de pontos no programa de fidelidade;
 - geração e propagação do ID de correlação;
 - estabilidade do preço e da cotação;
+- fallback de voo e câmbio, idade máxima e degradações declaradas;
 - respostas `400`, `404` e `409` para pedidos inválidos, inexistentes ou sem
   assentos;
 - esgotamento concorrente sem estoque negativo;
@@ -276,18 +281,21 @@ docker compose -f docker-compose.hub.yml up -d --wait --build
 ```
 
 Para registrar resultados da `BASELINE`, use o código dessa versão e
-reconstrua o serviço antes de rodar o cenário; para comparar P1–P5, use o código
+reconstrua o serviço antes de rodar o cenário; para comparar P1–P6, use o código
 atual. Guarde as saídas separadamente. A tag `IMAGE_TAG` seleciona as imagens
 das dependências e não troca o código local do IMDTravel.
 
-### Testes de tolerância a falhas da Parte 2 (P1–P5)
+### Testes de tolerância a falhas da Parte 2 (P1–P6)
 
 O script `testes-p2.sh` é um teste separado do script fornecido da Parte 1.
 Ele pausa e injeta falhas nos serviços para verificar os limites de resposta
-(P1), rejeição de cotação inválida antes da venda (P2), ausência de retry de
-uma venda ambígua (P3), resposta explícita para esse resultado (P4) e entrega
-única do bônus após a recuperação do Fidelity (P5). Em falha de P5, imprime os
-logs recentes do IMDTravel para ajudar no diagnóstico.
+(P1), uso exclusivo de uma cotação válida mesmo quando o Exchange retorna um
+valor inválido (P2/P6), ausência de retry de uma venda ambígua (P3), resposta
+explícita para esse resultado (P4), entrega única do bônus após a recuperação
+do Fidelity (P5) e compra com fallback válido quando o catálogo está lento
+(P6). Testes unitários verificam também que dados além da idade máxima nunca
+são usados. Em falha de P5, o script imprime os logs recentes do IMDTravel
+para ajudar no diagnóstico.
 
 Execute manualmente com o Docker Compose disponível:
 

@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -50,6 +51,9 @@ public class ExchangeClient {
             @Value("${EXCHANGE_INITIAL_RATE:5.50}") BigDecimal initialRate) {
         this.restClient = restClient;
         this.baseUrl = properties.getExchange().getBaseUrl();
+        if (fallbackMaxAgeMs < 0) {
+            throw new IllegalArgumentException("EXCHANGE_FALLBACK_MAX_AGE_MS must not be negative.");
+        }
         this.fallbackMaxAgeMs = fallbackMaxAgeMs;
         if (initialRate == null
                 || initialRate.compareTo(MIN_RATE) < 0
@@ -74,23 +78,34 @@ public class ExchangeClient {
             validateAndCache(response);
             return response;
         } catch (RestClientException | IllegalStateException exception) {
+            if (exception instanceof HttpClientErrorException) {
+                throw exception;
+            }
             CachedConversion cached = cachedConversion;
             if (cached == null) {
+                OffsetDateTime asOf = OffsetDateTime.now();
                 cached = new CachedConversion(
-                        new ConversionResponse(initialRate, OffsetDateTime.now()),
-                        Instant.now());
+                        new ConversionResponse(initialRate, asOf),
+                        asOf.toInstant());
                 cachedConversion = cached;
             }
-            if (cached != null
-                    && Duration.between(cached.cachedAt(), Instant.now()).toMillis() <= fallbackMaxAgeMs) {
+            if (isWithinFallbackAge(cached.dataAsOf())) {
                 throw new ExchangeFallbackException(cached.response(), exception);
             }
             throw exception;
         }
     }
 
+    private boolean isWithinFallbackAge(Instant dataAsOf) {
+        if (fallbackMaxAgeMs == 0) {
+            return false;
+        }
+        Duration age = Duration.between(dataAsOf, Instant.now());
+        return !age.isNegative() && age.compareTo(Duration.ofMillis(fallbackMaxAgeMs)) <= 0;
+    }
+
     private void validateAndCache(ConversionResponse response) {
-        if (response == null || response.rate() == null) {
+        if (response == null || response.rate() == null || response.asOf() == null) {
             throw new IllegalStateException("Exchange retornou uma cotação inválida.");
         }
         if (response.rate().compareTo(MIN_RATE) < 0
@@ -99,12 +114,12 @@ public class ExchangeClient {
                     "Cotação inválida recebida do Exchange: " + response.rate()
             );
         }
-        cachedConversion = new CachedConversion(response, Instant.now());
+        cachedConversion = new CachedConversion(response, response.asOf().toInstant());
     }
 
     public record ConversionResponse(BigDecimal rate, OffsetDateTime asOf) {
     }
 
-    private record CachedConversion(ConversionResponse response, Instant cachedAt) {
+    private record CachedConversion(ConversionResponse response, Instant dataAsOf) {
     }
 }

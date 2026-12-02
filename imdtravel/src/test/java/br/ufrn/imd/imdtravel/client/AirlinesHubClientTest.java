@@ -18,6 +18,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClient;
 
 class AirlinesHubClientTest {
@@ -110,6 +111,71 @@ class AirlinesHubClientTest {
 	}
 
 	@Test
+	void doesNotReplaceCachedFlightWithResponseForDifferentPair() {
+		RestClient.Builder builder = RestClient.builder();
+		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), 30000);
+
+		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
+				.andRespond(withSuccess(
+						"{\"flight\":\"IM123\",\"day\":\"2026-11-18\",\"priceUSD\":325.50,\"seatsAvailable\":7}",
+						MediaType.APPLICATION_JSON));
+		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
+				.andRespond(withSuccess(
+						"{\"flight\":\"OTHER\",\"day\":\"2026-11-18\",\"priceUSD\":999.00,\"seatsAvailable\":7}",
+						MediaType.APPLICATION_JSON));
+
+		assertEquals(new BigDecimal("325.50"), client.getFlight(FLIGHT, DAY).priceUSD());
+		FlightFallbackException fallback = assertThrows(
+				FlightFallbackException.class, () -> client.getFlight(FLIGHT, DAY));
+		assertEquals(new BigDecimal("325.50"), fallback.response().priceUSD());
+		server.verify();
+	}
+
+	@Test
+	void doesNotUseExpiredCachedFlightFallback() throws InterruptedException {
+		RestClient.Builder builder = RestClient.builder();
+		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), 1);
+
+		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
+				.andRespond(withSuccess(
+						"{\"flight\":\"IM123\",\"day\":\"2026-11-18\",\"priceUSD\":325.50,\"seatsAvailable\":7}",
+						MediaType.APPLICATION_JSON));
+		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
+				.andRespond(withStatus(HttpStatus.GATEWAY_TIMEOUT));
+
+		client.getFlight(FLIGHT, DAY);
+		Thread.sleep(10);
+
+		assertThrows(
+				HttpServerErrorException.GatewayTimeout.class,
+				() -> client.getFlight(FLIGHT, DAY));
+		server.verify();
+	}
+
+	@Test
+	void zeroFallbackAgeDisablesLocalFallback() {
+		RestClient.Builder builder = RestClient.builder();
+		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), 0);
+
+		server.expect(requestTo(BASE_URL + "/flight?flight=IMD100&day=2026-12-01"))
+				.andRespond(withStatus(HttpStatus.GATEWAY_TIMEOUT));
+
+		assertThrows(
+				HttpServerErrorException.GatewayTimeout.class,
+				() -> client.getFlight("IMD100", "2026-12-01"));
+		server.verify();
+	}
+
+	@Test
 	void usesDeterministicLocalFlightFallbackOnColdCache() {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -120,7 +186,8 @@ class AirlinesHubClientTest {
 				"350.50,420.50,510.50",
 				new BigDecimal("12.25"),
 				java.time.LocalDate.parse("2026-12-01"),
-				7);
+				7,
+				12);
 
 		server.expect(requestTo(BASE_URL + "/flight?flight=IMD100&day=2026-12-01"))
 				.andExpect(method(HttpMethod.GET))
@@ -131,6 +198,7 @@ class AirlinesHubClientTest {
 				() -> client.getFlight("IMD100", "2026-12-01"));
 
 		assertEquals(new BigDecimal("350.50"), fallback.response().priceUSD());
+		assertEquals(12, fallback.response().seatsAvailable());
 		server.verify();
 	}
 
