@@ -35,12 +35,14 @@ abaixo do teto de 5 s. O aplicativo rejeita configurações cujo orçamento
 acumulado ultrapasse 4 s, reservando pelo menos 1 s para o processamento
 interno. A venda continua sem retry: se a resposta do `/sell` não chega a
 tempo, a aplicação responde com estado desconhecido (`200`), sem registrar uma
-venda não confirmada. Se o Fidelity não responde a tempo, a tentativa fica
-registrada como ambígua na outbox e a compra responde degradada.
+venda não confirmada. Se o Fidelity não confirmar o bônus, a compra continua
+degradada enquanto a outbox reconcilia a entrega pelo ledger.
 
-O teste `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires` usa um
-servidor HTTP que demora a responder para verificar que o cliente interrompe a
-espera ao atingir o timeout.
+Os testes `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires`,
+`#acceptsTimeoutsWithinTheFourSecondExternalBudget` e
+`#rejectsTimeoutsThatExceedTheFourSecondExternalBudget` verificam o timeout de
+leitura e o limite agregado. Esses limites cobrem espera nas dependências; não
+são uma garantia contra pausas arbitrárias da JVM ou do armazenamento local.
 
 ## Fidelidade e entrega de bônus (P5)
 
@@ -59,10 +61,53 @@ confirmação do serviço e então muda o estado para `COMPLETED`.
 O registro por transação impede que uma venda repetida crie um segundo bônus.
 O bloqueio do processamento e os estados persistentes impedem que o mesmo
 registro seja enviado concorrentemente ou reenviado depois de concluído.
-O timeout ambíguo é registrado como `UNKNOWN`; nesse caso o código não faz
-retry automático, evitando crédito duplicado porque o Fidelity não oferece
-chave de idempotência. A falha prevista do cenário de crash é a conexão
-recusada, que mantém o registro `PENDING` e permite o retry seguro.
+Um crédito só passa a `COMPLETED` se o Fidelity devolver uma confirmação válida
+para o usuário esperado. Se o POST não tiver confirmação válida, a outbox passa
+a `RECONCILING`; o scheduler consulta `GET /points` e procura o correlation ID
+da venda. Se o crédito aparece exatamente uma vez, marca-o como concluído. Se
+o Fidelity respondeu à consulta e o crédito não aparece, o scheduler marca o
+registro `PENDING` e tenta o POST na próxima varredura, dando tempo para a
+requisição anterior encerrar. Se a consulta falha ou retorna dados
+inconsistentes, mantém o registro sem reenviar. Registros `UNKNOWN` antigos
+que ainda têm a venda e seu correlation ID também passam por essa reconciliação;
+registros sem esse identificador ou com créditos duplicados permanecem
+`UNKNOWN` e não são reenviados.
+Enquanto consulta o ledger, a compra informa `bonus-reconciling`; para os casos
+não reconciliáveis, informa `bonus-unknown`.
+
+Essa reconciliação usa o ledger por usuário do Fidelity e o correlation ID
+propagado no POST. Ela resolve o cenário de conexão encerrada pela falha
+`Crash`, sem reenviar às cegas uma operação que talvez tenha sido aplicada.
+Falhas ambíguas que não podem ser reconciliadas pelo ledger continuam exigindo
+intervenção; sem idempotência no Fidelity, não há retry seguro nesses casos.
+
+## Rastreabilidade das propriedades P1–P5
+
+| Propriedade | Estratégia / padrão adotado | Código | Evidência |
+|---|---|---|---|
+| **P1 – Prazo total** | Timeouts por chamada, com orçamento agregado e margem para processamento interno | [`RestClientConfig.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/config/RestClientConfig.java) | `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires`, `#acceptsTimeoutsWithinTheFourSecondExternalBudget`, `#rejectsTimeoutsThatExceedTheFourSecondExternalBudget`; `./testes-p2.sh` mede respostas com dependências pausadas e falhas injetadas |
+| **P2 – Nenhum valor inválido** | Validação defensiva da cotação no intervalo contratual [5.00, 6.00], antes de vender | [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `ExchangeClientTest#rejectsRateBelowMinimum`, `#rejectsRateAboveMaximum`; `BuyTicketServiceTest#rejectsInvalidExchangeRateBeforeSellingOrRecording` |
+| **P3 – No máximo um assento** | Uma única tentativa de `/sell`; em resultado incerto, informar `sell-unknown`, sem retry nem registro de venda | [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketServiceTest#returnsUnknownSaleWhenSellCommunicationFailsWithoutRetryingOrRecording`, `#returnsUnknownSaleWhenSellConnectionClosesAfterTheSale`; `BuyTicketControllerTest#returnsOkWhenSaleOutcomeIsUnknown` |
+| **P4 – Resposta honesta** | Distinguir venda confirmada (`201`) de resultado desconhecido (`200`); sinalizar compra degradada e motivo | [`BuyTicketController.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/controller/BuyTicketController.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketControllerTest#returnsCreatedWhenSaleIsConfirmed`, `#returnsOkWhenSaleOutcomeIsUnknown`; `BuyTicketServiceTest#returnsPendingDegradationWhenBonusProcessingLeavesBonusPending`, `#reportsUnknownBonusAsUnknownDegradation` |
+| **P5 – Fidelity não essencial** | Outbox persistente, retry pré-entrega e reconciliação do ledger por correlation ID antes de repetir uma entrega ambígua | [`PendingBonusRepository.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/PendingBonusRepository.java), [`BonusProcessingService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BonusProcessingService.java), [`FidelityClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/FidelityClient.java) | `FidelityClientTest#getsPointsLedgerForUser`, `BonusProcessingServiceTest#completesAmbiguousDeliveryWithoutResendingWhenLedgerContainsCorrelationId`, `#retriesAfterThePointsLedgerConfirmsAnAbruptlyClosedRequestWasNotApplied`; `./testes-p2.sh` |
+
+### Parâmetros de tolerância (P1–P5)
+
+| Parâmetro | Padrão | Justificativa |
+|---|---:|---|
+| `HTTP_CONNECT_TIMEOUT_MS` | 100 ms | Falha rápida em conexão indisponível; aplicado a cada uma das quatro chamadas |
+| `FLIGHT_READ_TIMEOUT_MS` | 900 ms | Limita a espera pelo catálogo; combinado com os demais, mantém a espera externa em 3,3 s |
+| `EXCHANGE_READ_TIMEOUT_MS` | 500 ms | Cotação é uma leitura curta; falha antes de qualquer `/sell` se a resposta for inválida |
+| `SELL_READ_TIMEOUT_MS` | 1200 ms | Acima do máximo normal de 900 ms; ao expirar, não repete o POST não idempotente |
+| `FIDELITY_READ_TIMEOUT_MS` | 300 ms | Não deixa a integração opcional bloquear a compra além do orçamento |
+| `BONUS_PROCESSING_INITIAL_DELAY_MS` | 1000 ms | Inicia a varredura logo após a inicialização do IMDTravel |
+| `BONUS_PROCESSING_INTERVAL_MS` | 30000 ms | Intervalo entre retries pré-entrega e reconciliações do ledger do Fidelity |
+
+P2 usa os limites contratuais do Exchange (5.00 e 6.00); P3 não configura
+retry de `/sell` porque o AirlinesHub não oferece idempotência; P4 usa status
+HTTP e degradações explícitas. `RestClientConfig` rejeita timeouts individuais
+não positivos e qualquer orçamento agregado acima de 4 s. P6 e P7 ainda não
+fazem parte deste marco P1–P5.
 
 ## Equipe
 
@@ -107,7 +152,10 @@ Os casos incluem:
 - reutilização de um `X-Correlation-Id` recebido e geração de UUID;
 - propagação do ID de correlação nas chamadas HTTP;
 - consulta e venda no `airlineshub`, incluindo conflito por falta de assentos;
-- consulta da cotação no `exchange`.
+- cotação válida e rejeição de valores inválidos do `exchange` antes da venda;
+- timeout individual e validação do orçamento agregado de chamadas externas;
+- resposta honesta para venda desconhecida e degradação explícita do bônus;
+- persistência, retry pré-entrega e reconciliação do bônus pelo correlation ID.
 
 Para executar os testes unitários:
 
@@ -118,7 +166,7 @@ cd imdtravel
 
 ### Testes funcionais
 
-O script `testes.sh` verifica o sistema executando requisições reais ao
+O script `testes-p1.sh` verifica o sistema executando requisições reais ao
 `GET /health`, `POST /buyTicket` e `GET /sales`. Os testes conferem:
 
 - saúde dos quatro serviços;
@@ -130,7 +178,8 @@ O script `testes.sh` verifica o sistema executando requisições reais ao
 - respostas `400`, `404` e `409` para pedidos inválidos, inexistentes ou sem
   assentos;
 - esgotamento concorrente sem estoque negativo;
-- falha de fluxo opcional com o serviço de fidelidade temporariamente parado.
+- testes funcionais saudáveis da Parte 1 e comportamento dos fluxos cobertos
+  pelo script fornecido.
 
 Os testes funcionais não dependem do sistema estar vazio: selecionam pares
 voo/dia disponíveis e comparam os estados antes e depois de cada operação.
@@ -139,54 +188,83 @@ Para subir o ambiente e executar os testes:
 
 ```bash
 docker compose -f docker-compose.hub.yml up -d --wait --build
-./testes.sh
+bash ./testes-p1.sh
 ```
 
 Para reiniciar o ambiente apagando os dados persistidos antes do teste:
 
 ```bash
-./testes.sh --reiniciar
+bash ./testes-p1.sh --reiniciar
 ```
 
-### Ponto de partida da Parte 2: medir falhas na versão base
+O teste opcional `--com-falhas` de `testes-p1.sh` faz parte do script da Parte
+1; para validar as estratégias de tolerância a falhas da Parte 2, use o runner
+específico abaixo.
 
-O Compose usa as imagens `parte2` das dependências por padrão. As oito variáveis
-`FAULT_*` são declaradas com valor `0`, portanto as falhas ficam desligadas
-durante os testes funcionais habituais. Para executar os cenários isolados,
-ligando uma falha por vez:
+### Cenários de falha da Parte 2
+
+`cenario.sh` é o observador de cenários fornecido para executar várias compras
+sob uma falha e comparar assentos consumidos, vendas registradas e bônus
+creditados. Ele aceita `normal`, sem injeção, ou um dos quatro cenários:
+
+| Cenário | Falha injetada | Padrão |
+|---|---|---|
+| `tempo` | atraso em `GET /flight` | `p=1`, `ttlSec=3` |
+| `omissao` | resposta omitida em `POST /sell` | `p=1`, `ttlSec=5` |
+| `resposta` | resposta inválida em `GET /convert` | `p=1`, `ttlSec=0` |
+| `crash` | queda do Fidelity em `POST /bonus` | `p=1`, `ttlSec=10` |
+
+Execute um cenário por vez; o último argumento define quantas compras disparar
+(padrão: 5):
 
 ```bash
-./cenario.sh | tee resultados-falhas.csv
+./cenario.sh normal
+./cenario.sh tempo
+./cenario.sh omissao 1 5 5
+./cenario.sh resposta
+./cenario.sh crash
 ```
 
-O script baixa as imagens das dependências e reconstrói o container local do
-IMDTravel automaticamente. Recria os containers necessários entre cenários,
-mas preserva o volume de vendas. Ele mede duração e status HTTP da compra,
-estoque e vendas antes/depois, além
-da taxa, valores e pontos quando disponíveis. Os quatro cenários cobrem atraso
-em `GET /flight`, omissão da resposta em `POST /sell`, taxa incorreta em
-`GET /convert` e queda do Fidelity em `POST /bonus`. É esperado que a versão
-base não tolere essas falhas; esta etapa mede os efeitos, sem alterar o
-comportamento do IMDTravel.
-
-O runner usa janelas curtas apropriadas ao tipo de falha: 3 s para `/flight`,
-5 s para `/sell`, 0 para a resposta incorreta de `/convert` e 10 s para a queda
-do Fidelity. `MAX_TIME` limita a espera do cliente; deve ser maior que o atraso
-em `/flight`, e também limita a espera quando `/sell` omite a resposta:
+O script recria os três serviços de dependência (reiniciando o estoque), ativa
+somente a falha escolhida, reinicia o IMDTravel para limpar conexões e cache DNS,
+dispara as compras para o mesmo voo/data/usuário e imprime o balanço e os logs
+correlacionados. Por padrão, desliga a falha ao terminar; `MANTER=1` mantém a
+falha ligada. As variáveis `INTERVALO` e `MANTER` podem ser definidas no
+ambiente. A saída é texto, não CSV; para guardar evidência:
 
 ```bash
-MAX_TIME=5 ./cenario.sh | tee resultados-falhas.csv
+./cenario.sh crash | tee resultados-crash.txt
 ```
 
-Para executar sem injeção, use as imagens da Parte 1:
+O script não reconstrói o container do IMDTravel. Antes de executá-lo, suba o
+Compose com o código que deseja medir:
 
 ```bash
-IMAGE_TAG=baseline docker compose -f docker-compose.hub.yml up -d --wait
+docker compose -f docker-compose.hub.yml up -d --wait --build
 ```
 
-O script legado pode também incluir o cenário de falha do serviço de fidelidade
-temporariamente parado com:
+Para registrar resultados da `BASELINE`, use o código dessa versão e
+reconstrua o serviço antes de rodar o cenário; para comparar P1–P5, use o código
+atual. Guarde as saídas separadamente. A tag `IMAGE_TAG` seleciona as imagens
+das dependências e não troca o código local do IMDTravel.
+
+### Testes de tolerância a falhas da Parte 2 (P1–P5)
+
+O script `testes-p2.sh` é um teste separado do script fornecido da Parte 1.
+Ele pausa e injeta falhas nos serviços para verificar os limites de resposta
+(P1), rejeição de cotação inválida antes da venda (P2), ausência de retry de
+uma venda ambígua (P3), resposta explícita para esse resultado (P4) e entrega
+única do bônus após a recuperação do Fidelity (P5). Em falha de P5, imprime os
+logs recentes do IMDTravel para ajudar no diagnóstico.
+
+Execute manualmente com o Docker Compose disponível:
 
 ```bash
-./testes.sh --com-falhas
+./testes-p2.sh
 ```
+
+O runner recria os containers durante os cenários e, ao terminar, tenta deixá-
+los com as falhas desativadas. Ele não remove o volume persistente de vendas.
+No cenário P5, depois que o Fidelity se recupera, o runner recria o serviço sem
+a falha contínua (`p=1`) e reinicia o IMDTravel para limpar o cache DNS; assim,
+o retry pendente pode testar a entrega após a recuperação real do serviço.

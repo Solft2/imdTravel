@@ -114,6 +114,7 @@ public record PendingBonus(
 	public enum State {
 		PENDING,
 		COMPLETED,
+		RECONCILING,
 		UNKNOWN
 	}
 }

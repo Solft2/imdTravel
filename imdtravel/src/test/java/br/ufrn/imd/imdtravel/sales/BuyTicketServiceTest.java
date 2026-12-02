@@ -3,6 +3,7 @@ package br.ufrn.imd.imdtravel.sales;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -18,6 +19,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.SocketException;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 
 class BuyTicketServiceTest {
 
@@ -116,6 +119,48 @@ class BuyTicketServiceTest {
 	}
 
 	@Test
+	void returnsUnknownSaleWhenSellConnectionClosesAfterTheSale() throws Exception {
+		String flightCode = "IMD100";
+		String day = "2026-12-01";
+		configureFlightAndConversion(flightCode, day);
+		when(airlinesHubClient.sellFlight(flightCode, day))
+				.thenThrow(new RestClientException(
+						"AirlinesHub closed the connection",
+						new SocketException("Unexpected end of file from server")));
+
+		BuyTicketResponse response = service.buy(new BuyTicketRequest(flightCode, day, "ana"));
+
+		assertNull(response.transactionId());
+		assertTrue(response.degraded());
+		assertEquals(List.of("sell-unknown"), response.degradations());
+		verify(airlinesHubClient, times(1)).sellFlight(flightCode, day);
+		verify(salesRepository, never()).add(any(SaleRecord.class));
+		verify(pendingBonusRepository, never())
+				.registerForTransaction(any(SaleRecord.class), anyInt());
+	}
+
+	@Test
+	void rejectsInvalidExchangeRateBeforeSellingOrRecording() throws Exception {
+		String flightCode = "IMD100";
+		String day = "2026-12-01";
+		when(airlinesHubClient.getFlight(flightCode, day))
+				.thenReturn(new AirlinesHubClient.FlightResponse(
+						flightCode, day, new BigDecimal("350.50"), 20));
+		when(exchangeClient.getConversion())
+				.thenThrow(new IllegalStateException("Invalid exchange rate"));
+
+		assertThrows(
+				IllegalStateException.class,
+				() -> service.buy(new BuyTicketRequest(flightCode, day, "ana")));
+
+		verify(airlinesHubClient, never()).sellFlight(anyString(), anyString());
+		verify(salesRepository, never()).add(any(SaleRecord.class));
+		verify(pendingBonusRepository, never())
+				.registerForTransaction(any(SaleRecord.class), anyInt());
+		verify(bonusProcessingService, never()).processBonus(anyString());
+	}
+
+	@Test
 	void returnsPendingDegradationWhenBonusProcessingLeavesBonusPending() throws Exception {
 		String flightCode = "IMD100";
 		String day = "2026-12-01";
@@ -140,7 +185,7 @@ class BuyTicketServiceTest {
 	}
 
 	@Test
-	void reportsUnknownBonusAsPendingDegradation() throws Exception {
+	void reportsUnknownBonusAsUnknownDegradation() throws Exception {
 		String flightCode = "IMD100";
 		String day = "2026-12-01";
 		configureFlightAndConversion(flightCode, day);
@@ -152,7 +197,25 @@ class BuyTicketServiceTest {
 
 		assertEquals("txn-1", response.transactionId());
 		assertTrue(response.degraded());
-		assertEquals(List.of("bonus-pending"), response.degradations());
+		assertEquals(List.of("bonus-unknown"), response.degradations());
+		verify(salesRepository).add(argThat(
+				sale -> "txn-1".equals(sale.transactionId())));
+	}
+
+	@Test
+	void reportsBonusReconciliationAsADegradation() throws Exception {
+		String flightCode = "IMD100";
+		String day = "2026-12-01";
+		configureFlightAndConversion(flightCode, day);
+		when(airlinesHubClient.sellFlight(flightCode, day))
+				.thenReturn(new AirlinesHubClient.SellResponse("txn-1", 19));
+		stubBonusFlow(PendingBonus.State.RECONCILING);
+
+		BuyTicketResponse response = service.buy(new BuyTicketRequest(flightCode, day, "ana"));
+
+		assertEquals("txn-1", response.transactionId());
+		assertTrue(response.degraded());
+		assertEquals(List.of("bonus-reconciling"), response.degradations());
 		verify(salesRepository).add(argThat(
 				sale -> "txn-1".equals(sale.transactionId())));
 	}
