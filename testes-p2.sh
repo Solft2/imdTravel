@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Testes funcionais de tolerância a falhas da Parte 2 (P1–P5).
+# Testes funcionais de tolerância a falhas da Parte 2 (P1–P7).
 # Recria containers, mas não apaga o volume persistente de vendas.
 #
 # Uso: ./testes-p2.sh
@@ -16,6 +16,9 @@ FAULT_SELL_TTL_SEC="${FAULT_SELL_TTL_SEC:-5}"
 FAULT_CONVERT_TTL_SEC="${FAULT_CONVERT_TTL_SEC:-0}"
 FAULT_BONUS_TTL_SEC="${FAULT_BONUS_TTL_SEC:-10}"
 BONUS_RECOVERY_TIMEOUT_SEC="${BONUS_RECOVERY_TIMEOUT_SEC:-90}"
+CIRCUIT_BREAKER_FAILURE_THRESHOLD="${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-2}"
+CIRCUIT_BREAKER_OPEN_DURATION_MS="${CIRCUIT_BREAKER_OPEN_DURATION_MS:-5000}"
+CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS="${CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS:-4}"
 
 if [ -z "${COMPOSE_FILE:-}" ] && [ ! -f docker-compose.yml ] \
         && [ ! -f compose.yaml ] && [ -f docker-compose.hub.yml ]; then
@@ -34,6 +37,9 @@ if [ "$IMAGE_TAG" != parte2 ]; then
     exit 2
 fi
 export IMAGE_TAG
+export CIRCUIT_BREAKER_FAILURE_THRESHOLD
+export CIRCUIT_BREAKER_OPEN_DURATION_MS
+export CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS
 
 for ttl in "$FAULT_FLIGHT_TTL_SEC" "$FAULT_SELL_TTL_SEC" \
         "$FAULT_CONVERT_TTL_SEC" "$FAULT_BONUS_TTL_SEC"; do
@@ -44,6 +50,15 @@ done
 for seconds in "$MAX_TIME" "$BONUS_RECOVERY_TIMEOUT_SEC"; do
     case "$seconds" in
         ''|*[!0-9]*|0) echo "MAX_TIME e BONUS_RECOVERY_TIMEOUT_SEC devem ser inteiros positivos." >&2; exit 2 ;;
+    esac
+done
+for value in "$CIRCUIT_BREAKER_FAILURE_THRESHOLD" \
+        "$CIRCUIT_BREAKER_OPEN_DURATION_MS" "$CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS"; do
+    case "$value" in
+        ''|*[!0-9]*|0)
+            echo "Os parâmetros do Circuit Breaker devem ser inteiros positivos." >&2
+            exit 2
+            ;;
     esac
 done
 
@@ -365,6 +380,109 @@ if [ "$BONUS_CREDITED" = 1 ]; then
 else
     report_failure "P5: bônus não foi confirmado exatamente uma vez após a recuperação"
     docker compose logs --no-color --since=5m imdtravel 2>&1 | tail -50 >&2
+fi
+
+echo
+echo "== P7. Circuit Breaker falha rápido, limita chamadas e recupera"
+if docker compose pause airlineshub >"$TMP/pause-p7.log" 2>&1; then
+    PAUSED_SERVICE=airlineshub
+else
+    report_failure "P7: pausar AirlinesHub"
+fi
+
+if [ "$PAUSED_SERVICE" = airlineshub ]; then
+    p7_attempt=1
+    while [ "$p7_attempt" -le "$CIRCUIT_BREAKER_FAILURE_THRESHOLD" ]; do
+        USER_ID="p7-failure-$(date +%s)-$$-$p7_attempt"
+        buy_ticket "p7-failure-$p7_attempt" "$FLIGHT" "$DAY" \
+            "$USER_ID" "$USER_ID-cid"
+        check_equal "P7: falha persistente retorna HTTP 503" "$HTTP_STATUS" 503
+        if awk -v duration="$REQUEST_SECONDS" 'BEGIN { exit !(duration > 0 && duration < 2) }'; then
+            report_success "P7: chamada afetada responde antes de 2s (${REQUEST_SECONDS}s)"
+        else
+            report_failure "P7: chamada afetada demorou ${REQUEST_SECONDS}s (esperado: menos de 2s)"
+        fi
+        p7_attempt=$((p7_attempt + 1))
+    done
+
+    if curl -fsS "$IMDTRAVEL/status" >"$TMP/p7-status.json"; then
+        check_equal "P7: circuito de GET /flight abriu" \
+            "$(jq -er '.circuits["airlineshub-flight"].state' "$TMP/p7-status.json")" OPEN
+        check_equal "P7: chamadas externas limitadas ao limiar" \
+            "$(jq -er '.circuits["airlineshub-flight"].totalCalls' "$TMP/p7-status.json")" \
+            "$CIRCUIT_BREAKER_FAILURE_THRESHOLD"
+    else
+        report_failure "P7: GET /status responde após as falhas"
+    fi
+
+    p7_rejected=1
+    while [ "$p7_rejected" -le 3 ]; do
+        USER_ID="p7-open-$(date +%s)-$$-$p7_rejected"
+        buy_ticket "p7-open-$p7_rejected" "$FLIGHT" "$DAY" \
+            "$USER_ID" "$USER_ID-cid"
+        check_equal "P7: circuito aberto rejeita a chamada" "$HTTP_STATUS" 503
+        if awk -v duration="$REQUEST_SECONDS" 'BEGIN { exit !(duration > 0 && duration < 1) }'; then
+            report_success "P7: circuito aberto responde rapidamente (${REQUEST_SECONDS}s)"
+        else
+            report_failure "P7: circuito aberto demorou ${REQUEST_SECONDS}s (esperado: menos de 1s)"
+        fi
+        p7_rejected=$((p7_rejected + 1))
+    done
+
+    if curl -fsS "$IMDTRAVEL/status" >"$TMP/p7-open-status.json"; then
+        check_equal "P7: circuito aberto não chama mais a dependência" \
+            "$(jq -er '.circuits["airlineshub-flight"].totalCalls' "$TMP/p7-open-status.json")" \
+            "$CIRCUIT_BREAKER_FAILURE_THRESHOLD"
+        rejected_calls="$(jq -er '.circuits["airlineshub-flight"].rejectedCalls' \
+            "$TMP/p7-open-status.json")"
+        if [ "$rejected_calls" -ge 3 ]; then
+            report_success "P7: rejeições do circuito foram contabilizadas"
+        else
+            report_failure "P7: rejeições do circuito não foram contabilizadas"
+        fi
+    else
+        report_failure "P7: GET /status responde com circuito aberto"
+    fi
+
+    if docker compose unpause airlineshub >"$TMP/unpause-p7.log" 2>&1; then
+        PAUSED_SERVICE=""
+        report_success "P7: AirlinesHub recuperado"
+    else
+        report_failure "P7: retomar AirlinesHub"
+    fi
+
+    if [ -z "$PAUSED_SERVICE" ]; then
+        max_wait_attempts=$(((CIRCUIT_BREAKER_OPEN_DURATION_MS + 199) / 200 + 10))
+        p7_wait_attempt=1
+        p7_retry_after=1
+        while [ "$p7_wait_attempt" -le "$max_wait_attempts" ]; do
+            if ! curl -fsS "$IMDTRAVEL/status" >"$TMP/p7-recovery-status.json"; then
+                report_failure "P7: consultar o circuito durante a recuperação"
+                break
+            fi
+            p7_retry_after="$(jq -er \
+                '.circuits["airlineshub-flight"].retryAfterMs' \
+                "$TMP/p7-recovery-status.json")"
+            [ "$p7_retry_after" -gt 0 ] || break
+            sleep 0.2
+            p7_wait_attempt=$((p7_wait_attempt + 1))
+        done
+
+        if [ "$p7_retry_after" -gt 0 ]; then
+            report_failure "P7: circuito não chegou à janela de sondagem"
+        else
+            USER_ID="p7-recovered-$(date +%s)-$$"
+            buy_ticket p7-recovered "$FLIGHT" "$DAY" "$USER_ID" "$USER_ID-cid"
+            check_equal "P7: compra volta a funcionar após a recuperação" "$HTTP_STATUS" 201
+            if curl -fsS "$IMDTRAVEL/status" >"$TMP/p7-closed-status.json"; then
+                check_equal "P7: sondagem bem-sucedida fecha o circuito" \
+                    "$(jq -er '.circuits["airlineshub-flight"].state' \
+                        "$TMP/p7-closed-status.json")" CLOSED
+            else
+                report_failure "P7: GET /status responde após a recuperação"
+            fi
+        fi
+    fi
 fi
 
 echo

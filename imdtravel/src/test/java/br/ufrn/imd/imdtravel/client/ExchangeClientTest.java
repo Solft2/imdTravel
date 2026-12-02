@@ -12,6 +12,7 @@ import java.net.URI;
 import java.time.OffsetDateTime;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import br.ufrn.imd.imdtravel.resilience.DependencyCircuitBreakers;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -84,7 +85,7 @@ class ExchangeClientTest {
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess(responseBody, MediaType.APPLICATION_JSON));
 
-        return new ExchangeClient(builder.build(), properties());
+        return new ExchangeClient(builder.build(), properties(), new DependencyCircuitBreakers(2, 5000, 4));
     }
 
     private ExternalServicesProperties properties() {

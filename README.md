@@ -81,7 +81,33 @@ propagado no POST. Ela resolve o cenário de conexão encerrada pela falha
 Falhas ambíguas que não podem ser reconciliadas pelo ledger continuam exigindo
 intervenção; sem idempotência no Fidelity, não há retry seguro nesses casos.
 
-## Rastreabilidade das propriedades P1–P5
+## Falha rápida e recuperação automática (P7)
+
+Cada operação externa tem um circuit breaker independente: `airlineshub-flight`,
+`airlineshub-sell`, `exchange-convert` e `fidelity` (compartilhado por `/bonus`
+e `/points`). Após falhas consecutivas, o circuito abre e rejeita novas chamadas
+sem acessar a dependência. As chamadas em andamento são limitadas por um
+bulkhead. Depois do período aberto, uma única chamada de sondagem é permitida:
+uma resposta bem-sucedida fecha o circuito; uma falha o abre novamente.
+
+O circuito não repete chamadas. Em particular, uma falha ambígua em `/sell`
+continua seguindo a resposta honesta de P3/P4; se o circuito já estiver aberto,
+o pedido é recusado antes de enviar `/sell`. O circuito expõe seu estado e os
+contadores em `GET /status`; falha rápida ou circuito aberto retorna HTTP 503.
+
+| Variável | Padrão | Justificativa |
+|---|---:|---|
+| `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | 2 | Exige duas falhas consecutivas para tolerar uma falha isolada sem abrir o circuito |
+| `CIRCUIT_BREAKER_OPEN_DURATION_MS` | 5000 ms | Evita novas chamadas durante a janela de recuperação e depois permite sondagem automática |
+| `CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS` | 4 | Limita o número de chamadas simultâneas por circuito |
+
+`GET /status` não consulta as dependências; retorna estado, falhas consecutivas,
+chamadas em andamento, total de chamadas, rejeições e tempo restante até a
+próxima sondagem. Essa camada não fornece fallback nem cache: P6 pode tratar
+`CircuitBreakerOpenException` na camada de compra para usar dados em cache sem
+misturar a política de cache com a proteção contra sobrecarga.
+
+## Rastreabilidade das propriedades P1–P5 e P7
 
 | Propriedade | Estratégia / padrão adotado | Código | Evidência |
 |---|---|---|---|
@@ -90,8 +116,9 @@ intervenção; sem idempotência no Fidelity, não há retry seguro nesses casos
 | **P3 – No máximo um assento** | Uma única tentativa de `/sell`; em resultado incerto, informar `sell-unknown`, sem retry nem registro de venda | [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketServiceTest#returnsUnknownSaleWhenSellCommunicationFailsWithoutRetryingOrRecording`, `#returnsUnknownSaleWhenSellConnectionClosesAfterTheSale`; `BuyTicketControllerTest#returnsOkWhenSaleOutcomeIsUnknown` |
 | **P4 – Resposta honesta** | Distinguir venda confirmada (`201`) de resultado desconhecido (`200`); sinalizar compra degradada e motivo | [`BuyTicketController.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/controller/BuyTicketController.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketControllerTest#returnsCreatedWhenSaleIsConfirmed`, `#returnsOkWhenSaleOutcomeIsUnknown`; `BuyTicketServiceTest#returnsPendingDegradationWhenBonusProcessingLeavesBonusPending`, `#reportsUnknownBonusAsUnknownDegradation` |
 | **P5 – Fidelity não essencial** | Outbox persistente, retry pré-entrega e reconciliação do ledger por correlation ID antes de repetir uma entrega ambígua | [`PendingBonusRepository.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/PendingBonusRepository.java), [`BonusProcessingService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BonusProcessingService.java), [`FidelityClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/FidelityClient.java) | `FidelityClientTest#getsPointsLedgerForUser`, `BonusProcessingServiceTest#completesAmbiguousDeliveryWithoutResendingWhenLedgerContainsCorrelationId`, `#retriesAfterThePointsLedgerConfirmsAnAbruptlyClosedRequestWasNotApplied`; `./testes-p2.sh` |
+| **P7 – Falha rápida** | Circuit breaker por operação, sondagem half-open e limite de chamadas concorrentes | [`CircuitBreaker.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/CircuitBreaker.java), [`DependencyCircuitBreakers.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/DependencyCircuitBreakers.java) | `CircuitBreakerTest`; `GET /status`; `./testes-p2.sh` |
 
-### Parâmetros de tolerância (P1–P5)
+### Parâmetros de tolerância (P1–P5 e P7)
 
 | Parâmetro | Padrão | Justificativa |
 |---|---:|---|
@@ -102,12 +129,16 @@ intervenção; sem idempotência no Fidelity, não há retry seguro nesses casos
 | `FIDELITY_READ_TIMEOUT_MS` | 300 ms | Não deixa a integração opcional bloquear a compra além do orçamento |
 | `BONUS_PROCESSING_INITIAL_DELAY_MS` | 1000 ms | Inicia a varredura logo após a inicialização do IMDTravel |
 | `BONUS_PROCESSING_INTERVAL_MS` | 30000 ms | Intervalo entre retries pré-entrega e reconciliações do ledger do Fidelity |
+| `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | 2 | Evita abrir o circuito por uma falha isolada e limita a sequência de chamadas quando a falha persiste |
+| `CIRCUIT_BREAKER_OPEN_DURATION_MS` | 5000 ms | Mantém a dependência protegida por uma pausa curta antes da sondagem half-open |
+| `CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS` | 4 | Limita chamadas em andamento mesmo antes de atingir o limiar de falhas |
 
 P2 usa os limites contratuais do Exchange (5.00 e 6.00); P3 não configura
 retry de `/sell` porque o AirlinesHub não oferece idempotência; P4 usa status
 HTTP e degradações explícitas. `RestClientConfig` rejeita timeouts individuais
-não positivos e qualquer orçamento agregado acima de 4 s. P6 e P7 ainda não
-fazem parte deste marco P1–P5.
+não positivos e qualquer orçamento agregado acima de 4 s. P6 permanece separado:
+o circuit breaker lança uma falha tipada que permite à camada de compra usar um
+fallback em cache sem alterar a política de chamadas externas.
 
 ## Equipe
 
@@ -248,13 +279,14 @@ reconstrua o serviço antes de rodar o cenário; para comparar P1–P5, use o c�
 atual. Guarde as saídas separadamente. A tag `IMAGE_TAG` seleciona as imagens
 das dependências e não troca o código local do IMDTravel.
 
-### Testes de tolerância a falhas da Parte 2 (P1–P5)
+### Testes de tolerância a falhas da Parte 2 (P1–P7)
 
 O script `testes-p2.sh` é um teste separado do script fornecido da Parte 1.
 Ele pausa e injeta falhas nos serviços para verificar os limites de resposta
 (P1), rejeição de cotação inválida antes da venda (P2), ausência de retry de
-uma venda ambígua (P3), resposta explícita para esse resultado (P4) e entrega
-única do bônus após a recuperação do Fidelity (P5). Em falha de P5, imprime os
+uma venda ambígua (P3), resposta explícita para esse resultado (P4), entrega
+única do bônus após a recuperação do Fidelity (P5) e falha rápida com
+recuperação automática do Circuit Breaker (P7). Em falha de P5, imprime os
 logs recentes do IMDTravel para ajudar no diagnóstico.
 
 Execute manualmente com o Docker Compose disponível:
@@ -268,3 +300,6 @@ los com as falhas desativadas. Ele não remove o volume persistente de vendas.
 No cenário P5, depois que o Fidelity se recupera, o runner recria o serviço sem
 a falha contínua (`p=1`) e reinicia o IMDTravel para limpar o cache DNS; assim,
 o retry pendente pode testar a entrega após a recuperação real do serviço.
+No cenário P7, pausa o AirlinesHub, verifica que o circuito abre sem ultrapassar
+o limite de chamadas, retoma o serviço e confirma que uma sondagem posterior
+fecha o circuito e permite uma compra.
