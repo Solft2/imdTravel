@@ -12,12 +12,16 @@ import br.ufrn.imd.imdtravel.client.ExchangeClient;
 import br.ufrn.imd.imdtravel.client.ExchangeFallbackException;
 import br.ufrn.imd.imdtravel.client.FlightFallbackException;
 import br.ufrn.imd.imdtravel.context.CorrelationIdContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 
 @Service
 public class BuyTicketService {
+
+    private static final Logger logger = LoggerFactory.getLogger(BuyTicketService.class);
 
     private final AirlinesHubClient airlinesHubClient;
     private final ExchangeClient exchangeClient;
@@ -70,7 +74,12 @@ public class BuyTicketService {
                     request.flight(), request.day());
         } catch (HttpClientErrorException.Conflict exception) {
             throw new SoldOutException(exception);
-        } catch (ResourceAccessException exception) {
+        } catch (RestClientException exception) {
+            logger.warn(
+                    "AirlinesHub sell outcome is unknown for {}/{}; the request will not be retried.",
+                    request.flight(),
+                    request.day(),
+                    exception);
             degradations.add("sell-unknown");
             return unknownSale(request, flight, conversion, valueBRL, degradations);
         }
@@ -102,8 +111,11 @@ public class BuyTicketService {
         salesRepository.add(pendingBonus.saleRecord());
 
         PendingBonus processedBonus = bonusProcessingService.processBonus(pendingBonus.id());
-        if (processedBonus.state() != PendingBonus.State.COMPLETED) {
-            degradations.add("bonus-pending");
+        switch (processedBonus.state()) {
+            case COMPLETED -> { }
+            case PENDING -> degradations.add("bonus-pending");
+            case RECONCILING -> degradations.add("bonus-reconciling");
+            case UNKNOWN -> degradations.add("bonus-unknown");
         }
 
         return new BuyTicketResponse(

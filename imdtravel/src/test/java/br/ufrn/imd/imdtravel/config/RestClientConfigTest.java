@@ -14,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
@@ -94,5 +95,34 @@ class RestClientConfigTest {
 		} finally {
 			delayedServer.stop(0);
 		}
+	}
+
+	@Test
+	void acceptsTimeoutsWithinTheFourSecondExternalBudget() {
+		RestClientConfig config = configWithTimeouts(100, 900, 500, 1200, 300);
+
+		config.validateExternalWaitBudget();
+	}
+
+	@Test
+	void rejectsTimeoutsThatExceedTheFourSecondExternalBudget() {
+		RestClientConfig config = configWithTimeouts(100, 1200, 1200, 1200, 1000);
+
+		assertThrows(IllegalArgumentException.class, config::validateExternalWaitBudget);
+	}
+
+	private RestClientConfig configWithTimeouts(
+			long connect,
+			long flight,
+			long exchange,
+			long sell,
+			long fidelity) {
+		RestClientConfig config = new RestClientConfig();
+		ReflectionTestUtils.setField(config, "connectTimeoutMs", connect);
+		ReflectionTestUtils.setField(config, "flightReadTimeoutMs", flight);
+		ReflectionTestUtils.setField(config, "exchangeReadTimeoutMs", exchange);
+		ReflectionTestUtils.setField(config, "sellReadTimeoutMs", sell);
+		ReflectionTestUtils.setField(config, "fidelityReadTimeoutMs", fidelity);
+		return config;
 	}
 }

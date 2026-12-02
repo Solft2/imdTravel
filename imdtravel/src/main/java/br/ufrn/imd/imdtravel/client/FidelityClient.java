@@ -1,6 +1,7 @@
 package br.ufrn.imd.imdtravel.client;
 
 import java.net.URI;
+import java.util.List;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -36,9 +37,29 @@ public class FidelityClient {
 				.body(BonusResponse.class);
 	}
 
+	public PointsResponse getPoints(String user) {
+		URI uri = UriComponentsBuilder.fromUri(baseUrl)
+				.pathSegment("points")
+				.queryParam("user", user)
+				.build()
+				.encode()
+				.toUri();
+
+		return restClient.get()
+				.uri(uri)
+				.retrieve()
+				.body(PointsResponse.class);
+	}
+
 	public record BonusRequest(String user, int bonus) {
 	}
 
 	public record BonusResponse(String user, int totalPoints) {
+	}
+
+	public record PointsResponse(String user, int totalPoints, List<PointsEntry> entries) {
+	}
+
+	public record PointsEntry(String cid) {
 	}
 }

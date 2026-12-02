@@ -1,214 +1,255 @@
 #!/usr/bin/env bash
 #
-# Executa uma compra por falha da Parte 2 e imprime as observações em CSV.
-# O IMDTravel permanece na versão baseline: não há tolerância implementada aqui.
+# cenario.sh — observa o IMDTravel num cenário normal ou sob uma das quatro falhas
+# do modelo.
 #
 # Uso:
-#   ./cenario.sh | tee resultados-falhas.csv
-#   MAX_TIME=5 ./cenario.sh
+#   ./cenario.sh normal                          sem falha nenhuma
+#   ./cenario.sh <falha> [p] [ttlSec] [compras]  com uma falha ligada
 #
-# A recriação dos containers não apaga o volume de vendas.
+#   falha     endpoint      serviço      padrão (p, ttlSec)
+#   tempo     GET /flight   AirlinesHub  1, 3
+#   omissao   POST /sell    AirlinesHub  1, 5
+#   resposta  GET /convert  Exchange     1, 0
+#   crash     POST /bonus   Fidelity     1, 10
+#
+#   compras   quantas compras disparar (padrão 5)
+#
+# Variáveis opcionais:
+#   INTERVALO=1   segundos entre o disparo de uma compra e o da seguinte. As compras
+#                 não esperam a anterior terminar: assim várias caem na mesma janela.
+#   MANTER=1      não desliga a falha no fim (o serviço fica com ela ligada).
+#
+# O que o script faz:
+#   1. recria os três serviços de dependência — estoque de volta a CATALOG_SEATS, sem falha;
+#   2. liga só a falha pedida (ignora FAULT_* exportadas no terminal);
+#   3. dispara as compras, todas para o mesmo (voo, dia) e o mesmo usuário novo;
+#   4. mostra cada compra: status, tempo, valor ou erro;
+#   5. faz o balanço: assentos consumidos × vendas registradas × bônus creditados;
+#   6. reconstrói pelo log o caminho da primeira compra e os eventos da falha;
+#   7. desliga a falha (recria o serviço com os valores padrão).
+#
+# O curl que faz as compras tem --max-time 300 só para o script não ficar preso para
+# sempre se algo der muito errado. O IMDTravel continua sem timeout nenhum.
+#
+# Requer: docker compose, curl, jq. Compatível com o bash 3.2 do macOS.
 
 set -u
 
 IMDTRAVEL="${IMDTRAVEL:-http://localhost:${IMDTRAVEL_HOST_PORT:-8080}}"
-FAULT_FLIGHT_TTL_SEC="${FAULT_FLIGHT_TTL_SEC:-3}"
-FAULT_SELL_TTL_SEC="${FAULT_SELL_TTL_SEC:-5}"
-FAULT_CONVERT_TTL_SEC="${FAULT_CONVERT_TTL_SEC:-0}"
-FAULT_BONUS_TTL_SEC="${FAULT_BONUS_TTL_SEC:-10}"
-MAX_TIME="${MAX_TIME:-5}"
+INTERVALO="${INTERVALO:-1}"
+MANTER="${MANTER:-0}"
+VOO="IMD200"
+DIA="2026-12-05"
 
-for ttl in "$FAULT_FLIGHT_TTL_SEC" "$FAULT_SELL_TTL_SEC" \
-        "$FAULT_CONVERT_TTL_SEC" "$FAULT_BONUS_TTL_SEC"; do
-    case "$ttl" in
-        ''|*[!0-9]*) echo "FAULT_*_TTL_SEC deve ser um inteiro não negativo." >&2; exit 2 ;;
-    esac
-done
-case "$MAX_TIME" in
-    ''|*[!0-9]*|0) echo "MAX_TIME deve ser um inteiro positivo." >&2; exit 2 ;;
-esac
 cd "$(dirname "$0")"
 
+# Numa pasta com só o compose do Docker Hub (sem docker-compose.yml), usa ele.
 if [ -z "${COMPOSE_FILE:-}" ] && [ ! -f docker-compose.yml ] && [ ! -f compose.yaml ] \
         && [ -f docker-compose.hub.yml ]; then
     export COMPOSE_FILE=docker-compose.hub.yml
 fi
 
-for cmd in docker curl jq; do
-    command -v "$cmd" >/dev/null || { echo "falta o comando: $cmd" >&2; exit 2; }
+uso() { sed -n '3,35p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+for dep in docker curl jq; do
+    command -v "$dep" >/dev/null 2>&1 || { echo "falta o comando: $dep" >&2; exit 2; }
 done
 
-if [ "${IMAGE_TAG:-parte2}" != "parte2" ]; then
-    echo "cenario.sh requer IMAGE_TAG=parte2 para habilitar a injeção de falhas." >&2
-    exit 2
-fi
-export IMAGE_TAG=parte2
+CENARIO="${1:-}"
+case "$CENARIO" in
+    normal)   SVC="";            VAR="";        P_PAD=0; TTL_PAD=0  ;;
+    tempo)    SVC="airlineshub"; VAR="FLIGHT";  P_PAD=1; TTL_PAD=3  ;;
+    omissao)  SVC="airlineshub"; VAR="SELL";    P_PAD=1; TTL_PAD=5  ;;
+    resposta) SVC="exchange";    VAR="CONVERT"; P_PAD=1; TTL_PAD=0  ;;
+    crash)    SVC="fidelity";    VAR="BONUS";   P_PAD=1; TTL_PAD=10 ;;
+    -h|--help) uso 0 ;;
+    *) echo "cenário desconhecido: '${CENARIO}'" >&2; echo >&2; uso 2 ;;
+esac
+P="${2:-$P_PAD}"
+TTL="${3:-$TTL_PAD}"
+COMPRAS="${4:-5}"
+
+# Nenhuma falha herdada do terminal: só a deste cenário.
+for v in $(env | grep -o '^FAULT_[A-Z_]*'); do unset "$v"; done
 
 TMP="$(mktemp -d)"
-CLEANUP_FAULTS=0
+EXEC="$(date +%s)"
+USUARIO="cen${EXEC}"
+CID_PREFIXO="cen${EXEC}"
 
-disable_faults() {
-    FAULT_FLIGHT_P=0 FAULT_FLIGHT_TTL_SEC=0 \
-    FAULT_SELL_P=0 FAULT_SELL_TTL_SEC=0 \
-    FAULT_CONVERT_P=0 FAULT_CONVERT_TTL_SEC=0 \
-    FAULT_BONUS_P=0 FAULT_BONUS_TTL_SEC=0 \
-        docker compose up -d --force-recreate --wait >"$TMP/cleanup.log" 2>&1
+titulo() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+linha()  { printf '   %s\n' "$*"; }
+
+# Linhas JSON dos logs desde um instante, de todos os serviços.
+logs_json() {
+    docker compose logs --no-log-prefix --since "$1" 2>/dev/null | jq -cR 'fromjson? // empty'
 }
 
-cleanup() {
-    if [ "$CLEANUP_FAULTS" = 1 ]; then
-        if ! disable_faults; then
-            echo "aviso: não foi possível desativar as falhas ao finalizar:" >&2
-            tail -20 "$TMP/cleanup.log" >&2
-        fi
+# Recriar um serviço muda o IP dele, e a JVM do IMDTravel guarda o IP antigo no cache de
+# DNS (cerca de 30 s): a chamada seguinte iria para o IP velho — que pode já ser de outro
+# container. Reiniciar o IMDTravel zera esse cache e as conexões abertas.
+# --no-deps: sem ele, o compose recriaria a dependência com falha usando os valores padrão.
+reiniciar_imdtravel() {
+    docker compose restart imdtravel >/dev/null 2>&1
+    docker compose up -d --no-deps --wait imdtravel >/dev/null 2>&1
+}
+
+desligar_falha() {
+    if [ -n "$SVC" ] && [ "$MANTER" != "1" ]; then
+        docker compose up -d --wait "$SVC" >/dev/null 2>&1
+        reiniciar_imdtravel
+        linha "falha desligada: $SVC recriado com os valores padrão (e IMDTravel reiniciado)"
     fi
     rm -rf "$TMP"
 }
-trap cleanup EXIT
+trap 'echo; echo "interrompido"; desligar_falha; exit 130' INT
 
-compose_up() {
-    local fault="$1" target="${2:-}" build="${3:-0}"
-    local flight_p=0 flight_ttl=0 sell_p=0 sell_ttl=0
-    local convert_p=0 convert_ttl=0 bonus_p=0 bonus_ttl=0
-    local compose_args=()
-    local build_args=()
+# --- 1 e 2: ponto de partida limpo e falha ligada ----------------------------------------
 
-    [ -z "$target" ] || compose_args=(--no-deps "$target")
-    [ "$build" != 1 ] || build_args=(--build)
+titulo "Cenário: $CENARIO"
+if [ -n "$SVC" ]; then
+    linha "falha no endpoint de ${VAR}, serviço ${SVC}: FAULT_${VAR}_P=${P} FAULT_${VAR}_TTL_SEC=${TTL}"
+fi
+linha "${COMPRAS} compras de ${VOO} em ${DIA} para o usuário ${USUARIO}, uma a cada ${INTERVALO} s"
 
-    case "$fault" in
-        none) ;;
-        flight) flight_p=1; flight_ttl="$FAULT_FLIGHT_TTL_SEC" ;;
-        sell) sell_p=1; sell_ttl="$FAULT_SELL_TTL_SEC" ;;
-        convert) convert_p=1; convert_ttl="$FAULT_CONVERT_TTL_SEC" ;;
-        bonus) bonus_p=1; bonus_ttl="$FAULT_BONUS_TTL_SEC" ;;
-        *) echo "falha desconhecida: $fault" >&2; return 2 ;;
-    esac
+titulo "Preparando: recriando AirlinesHub, Exchange e Fidelity${SVC:+ (falha ligada em $SVC)}"
+FALHA_ENV=""
+[ -n "$SVC" ] && FALHA_ENV="FAULT_${VAR}_P=${P} FAULT_${VAR}_TTL_SEC=${TTL}"
+# Os três de uma vez, já com a falha: cada recriação embaralha os IPs.
+# shellcheck disable=SC2086 # FALHA_ENV é separado em palavras de propósito
+if ! env $FALHA_ENV docker compose up -d --force-recreate --wait airlineshub exchange fidelity \
+        > "$TMP/up.log" 2>&1; then
+    echo "os serviços não subiram com essa configuração:" >&2
+    docker compose logs --no-log-prefix ${SVC:-airlineshub exchange fidelity} 2>/dev/null \
+        | jq -rR 'fromjson? | select(.level=="ERROR") | .erro // .msg' \
+        | grep -m1 -i "FAULT_\|IllegalArgument" | sed 's/.*with message: //' >&2
+    docker compose up -d --wait airlineshub exchange fidelity >/dev/null 2>&1
+    reiniciar_imdtravel
+    rm -rf "$TMP"; exit 1
+fi
+reiniciar_imdtravel
+linha "pronto: estoque reiniciado${SVC:+, falha ligada em $SVC}, IMDTravel reiniciado"
+ASSENTOS_ANTES="$(docker compose exec -T airlineshub printenv CATALOG_SEATS | tr -d '\r')"
+TAXA_MIN="$(docker compose exec -T exchange printenv EXCHANGE_MIN | tr -d '\r')"
+TAXA_MAX="$(docker compose exec -T exchange printenv EXCHANGE_MAX | tr -d '\r')"
+INICIO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+sleep 1
 
-    FAULT_FLIGHT_P="$flight_p" FAULT_FLIGHT_TTL_SEC="$flight_ttl" \
-    FAULT_SELL_P="$sell_p" FAULT_SELL_TTL_SEC="$sell_ttl" \
-    FAULT_CONVERT_P="$convert_p" FAULT_CONVERT_TTL_SEC="$convert_ttl" \
-    FAULT_BONUS_P="$bonus_p" FAULT_BONUS_TTL_SEC="$bonus_ttl" \
-        docker compose up -d --force-recreate --wait "${build_args[@]}" "${compose_args[@]}" \
-        >"$TMP/compose.log" 2>&1 || {
-            echo "falha ao subir os serviços para o cenário '$fault':" >&2
-            tail -20 "$TMP/compose.log" >&2
-            return 1
-        }
-}
+# --- 3 e 4: as compras --------------------------------------------------------------------
 
-interno() {
-    docker compose exec -T "$1" curl -fsS "http://localhost:8080$2" < /dev/null
-}
-
-assentos() {
-    interno airlineshub "/flight?flight=$1&day=$2" | jq -er '.seatsAvailable'
-}
-
-total_vendas() {
-    curl -fsS "$IMDTRAVEL/sales" | jq -er 'length'
-}
-
-pontos() {
-    interno fidelity "/points?user=$1" | jq -er '.totalPoints | select(type == "number")'
-}
-
-pares_do_catalogo() {
-    docker compose exec -T airlineshub sh -c '
-        for v in $(echo "$CATALOG_FLIGHTS" | tr "," " "); do
-            d=0
-            while [ "$d" -lt "$CATALOG_DAYS" ]; do
-                echo "$v $(date -u -d "$CATALOG_START_DATE + $d day" +%F)"
-                d=$((d + 1))
-            done
-        done'
-}
-
-echo "Preparando imagens da Parte 2..." >&2
-docker compose pull airlineshub exchange fidelity >"$TMP/pull.log" 2>&1 || {
-    echo "falha ao baixar as imagens parte2:" >&2
-    tail -20 "$TMP/pull.log" >&2
-    exit 1
-}
-CLEANUP_FAULTS=1
-compose_up none "" 1 || exit 1
-curl -fsS "$IMDTRAVEL/health" >/dev/null || {
-    echo "IMDTravel não responde em $IMDTRAVEL/health." >&2
-    exit 1
-}
-
-PARES="$(pares_do_catalogo)" || {
-    echo "não foi possível ler o catálogo do AirlinesHub." >&2
-    exit 1
-}
-[ -n "$PARES" ] || { echo "catálogo vazio." >&2; exit 1; }
-read -r FLIGHT DAY <<< "$(printf '%s\n' "$PARES" | head -n 1)"
-
-printf '%s\n' 'fault,http_status,duration_s,flight,day,seats_before,seats_after,sales_before,sales_after,rate,value_usd,value_brl,points_before,points_after'
-
-for fault in flight sell convert bonus; do
-    echo "Executando falha: $fault" >&2
-    case "$fault" in
-        flight|sell) target=airlineshub ;;
-        convert) target=exchange ;;
-        bonus) target=fidelity ;;
-    esac
-    label="$(date +%s)-$$-$fault"
-    user="part2-$label"
-    seats_before="$(assentos "$FLIGHT" "$DAY")" || exit 1
-    sales_before="$(total_vendas)" || exit 1
-    points_before="$(pontos "$user")" || exit 1
-    request="$(jq -nc --arg flight "$FLIGHT" --arg day "$DAY" --arg user "$user" \
-        '{flight:$flight,day:$day,user:$user}')"
-
-    compose_up "$fault" "$target" || exit 1
-    fault_started="$(date +%s)"
-    result="$(curl -sS -o "$TMP/$fault.json" -w '%{http_code},%{time_total}' \
-        --max-time "$MAX_TIME" -H 'Content-Type: application/json' \
-        -d "$request" "$IMDTRAVEL/buyTicket")"
-    IFS=, read -r status duration <<< "$result"
-    status="${status:-000}"
-    duration="${duration:-0}"
-
-    if [ "$fault" = flight ]; then
-        elapsed=$(( $(date +%s) - fault_started ))
-        remaining=$(( FAULT_FLIGHT_TTL_SEC - elapsed + 2 ))
-        if [ "$remaining" -gt 0 ]; then
-            echo "Aguardando ${remaining}s para o fim da falha em /flight antes de consultar o estoque." >&2
-            sleep "$remaining"
-        fi
-    fi
-
-    seats_after="$(assentos "$FLIGHT" "$DAY")" || exit 1
-    sales_after="$(total_vendas)" || exit 1
-    points_after=unavailable
-    if docker compose ps --status running --services | grep -qx fidelity; then
-        if points_value="$(pontos "$user" 2>"$TMP/points-after.err")"; then
-            case "$points_value" in
-                ''|*[!0-9]*) points_after=unavailable ;;
-                *) points_after="$points_value" ;;
-            esac
-        else
-            echo "  Fidelity não respondeu à consulta de pontos." >&2
-            head -c 500 "$TMP/points-after.err" >&2
-            echo >&2
-        fi
-    else
-        points_after=service-down
-    fi
-
-    if [ "$status" != 201 ]; then
-        printf '  resposta %s: %s\n' "$fault" \
-            "$(head -c 500 "$TMP/$fault.json" 2>/dev/null)" >&2
-    fi
-
-    rate="$(jq -r '.rate // empty' "$TMP/$fault.json" 2>/dev/null)"
-    value_usd="$(jq -r '.valueUSD // empty' "$TMP/$fault.json" 2>/dev/null)"
-    value_brl="$(jq -r '.valueBRL // empty' "$TMP/$fault.json" 2>/dev/null)"
-    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
-        "$fault" "$status" "$duration" "$FLIGHT" "$DAY" \
-        "$seats_before" "$seats_after" "$sales_before" "$sales_after" \
-        "$rate" "$value_usd" "$value_brl" "$points_before" "$points_after"
-
-    compose_up none "$target" || exit 1
+titulo "Compras"
+T0="$(date +%s)"
+i=1
+while [ "$i" -le "$COMPRAS" ]; do
+    (
+        disparo=$(( $(date +%s) - T0 ))
+        r="$(curl -s --max-time 300 -o "$TMP/corpo$i.json" -w '%{http_code} %{time_total}' \
+            -X POST "$IMDTRAVEL/buyTicket" -H 'Content-Type: application/json' \
+            -H "X-Correlation-Id: ${CID_PREFIXO}-$i" \
+            -d "{\"flight\":\"$VOO\",\"day\":\"$DIA\",\"user\":\"$USUARIO\"}")"
+        echo "$disparo $r" > "$TMP/res$i"
+    ) &
+    i=$(( i + 1 ))
+    [ "$i" -le "$COMPRAS" ] && sleep "$INTERVALO"
 done
+wait
+
+printf '   %-5s %-6s %-6s %-11s %s\n' "nº" "t(s)" "status" "duração" "resultado"
+OK=0; ERRO=0; OUTRO=0
+i=1
+while [ "$i" -le "$COMPRAS" ]; do
+    read -r disparo codigo tempo < "$TMP/res$i"
+    case "$codigo" in
+        201) OK=$(( OK + 1 ))
+             det="$(jq -r '"valueBRL=\(.valueBRL)  rate=\(.rate)"' "$TMP/corpo$i.json" 2>/dev/null)" ;;
+        500) ERRO=$(( ERRO + 1 ))
+             det="$(jq -r '.detail // .error' "$TMP/corpo$i.json" 2>/dev/null | cut -c1-90)" ;;
+        000) OUTRO=$(( OUTRO + 1 )); det="sem resposta do IMDTravel" ;;
+        *)   OUTRO=$(( OUTRO + 1 ))
+             det="$(jq -c . "$TMP/corpo$i.json" 2>/dev/null | cut -c1-90)" ;;
+    esac
+    printf '   %-4s %-6s %-6s %-9s %s\n' "$i" "+$disparo" "$codigo" "${tempo}s" "$det"
+    i=$(( i + 1 ))
+done
+
+# --- 5: balanço ---------------------------------------------------------------------------
+
+titulo "Balanço"
+if [ "$CENARIO" = "crash" ]; then
+    linha "esperando o Fidelity voltar para contar os bônus..."
+    espera=0
+    until docker compose exec -T imdtravel curl -sf --max-time 2 http://fidelity:8080/health >/dev/null 2>&1; do
+        sleep 1; espera=$(( espera + 1 ))
+        [ "$espera" -gt $(( TTL + 30 )) ] && { linha "o Fidelity não voltou em $espera s"; break; }
+    done
+fi
+# A leitura do estoque passa pelo GET /flight: no cenário tempo, ela também sofre o atraso.
+[ "$CENARIO" = "tempo" ] && linha "lendo o estoque pelo GET /flight (que também sofre o atraso)..."
+ASSENTOS_DEPOIS="$(docker compose exec -T airlineshub curl -s --max-time 300 \
+    -H "X-Correlation-Id: ${CID_PREFIXO}-leitura" \
+    "http://localhost:8080/flight?flight=$VOO&day=$DIA" | jq -r '.seatsAvailable')"
+VENDAS_JSON="$(curl -s "$IMDTRAVEL/sales" | jq -c "[.. | objects | select(.user? == \"$USUARIO\")]")"
+VENDAS="$(echo "$VENDAS_JSON" | jq 'length')"
+BONUS="$(docker compose exec -T imdtravel curl -s --max-time 5 "http://fidelity:8080/points?user=$USUARIO" \
+    | jq -r '.entries | length' 2>/dev/null)"
+[ -z "$BONUS" ] && BONUS="?"
+CONSUMIDOS=$(( ASSENTOS_ANTES - ASSENTOS_DEPOIS ))
+
+printf '   %-44s %s\n' "compras respondidas com 201" "$OK de $COMPRAS"
+printf '   %-44s %s\n' "compras respondidas com 500" "$ERRO"
+[ "$OUTRO" -gt 0 ] && printf '   %-44s %s\n' "outras respostas" "$OUTRO"
+printf '   %-44s %s\n' "assentos consumidos no AirlinesHub" "$CONSUMIDOS  (estoque $ASSENTOS_ANTES → $ASSENTOS_DEPOIS)"
+printf '   %-44s %s\n' "vendas registradas no IMDTravel (/sales)" "$VENDAS"
+printf '   %-45s %s\n' "bônus creditados no Fidelity" "$BONUS"
+
+ERRADAS="$(echo "$VENDAS_JSON" | jq --argjson min "$TAXA_MIN" --argjson max "$TAXA_MAX" \
+    '[.[] | select((.valueBRL / .valueUSD) < $min or (.valueBRL / .valueUSD) > $max)] | length')"
+
+echo
+divergiu=0
+if [ "$CONSUMIDOS" -gt "$VENDAS" ]; then
+    linha "⚠ $(( CONSUMIDOS - VENDAS )) assento(s) vendido(s) pelo AirlinesHub sem venda registrada no IMDTravel"
+    divergiu=1
+fi
+if [ "$BONUS" != "?" ] && [ "$CONSUMIDOS" -gt "$BONUS" ]; then
+    linha "⚠ $(( CONSUMIDOS - BONUS )) assento(s) vendido(s) sem bônus creditado"
+    divergiu=1
+fi
+if [ "$ERRADAS" -gt 0 ]; then
+    linha "⚠ $ERRADAS venda(s) registrada(s) com taxa fora da faixa [$TAXA_MIN, $TAXA_MAX] — aceitas com 201"
+    divergiu=1
+fi
+[ "$divergiu" -eq 0 ] && linha "✓ estoque, vendas e bônus batem"
+
+# --- 6: o caminho da primeira compra pelo log --------------------------------------------
+
+titulo "Caminho da compra ${CID_PREFIXO}-1 pelos logs (X-Correlation-Id)"
+logs_json "$INICIO" > "$TMP/logs.jsonl"
+jq -r --arg cid "${CID_PREFIXO}-1" '
+    select(.cid == $cid)
+    | [ .ts[11:23], .svc, .event,
+        (if .ms != null then "ms=\(.ms)" else "" end),
+        (if .path then .path else "" end),
+        (if .status then "status=\(.status)" else "" end),
+        (if .statusOmitido then "statusOmitido=\(.statusOmitido)" else "" end),
+        (if .tipo then "tipo=\(.tipo)" else "" end),
+        (if .variante then "variante=\(.variante) rateEnviado=\(.rateEnviado)" else "" end) ]
+    | map(select(. != "")) | join("  ")' "$TMP/logs.jsonl" | sort | sed 's/^/   /'
+
+if [ -n "$SVC" ]; then
+    titulo "Eventos da falha em $SVC (todas as compras)"
+    jq -r 'select(.event | test("^falha\\.|^resposta\\.omitida$"))
+        | [ .ts[11:23], (.cid // "-"), .event,
+            (if .ms != null then "ms=\(.ms)" else "" end),
+            (if .disparou != null then "disparou=\(.disparou)" else "" end),
+            (if .fimJanela then "fimJanela=\(.fimJanela[11:23])" else "" end),
+            (if .variante then "variante=\(.variante)" else "" end) ]
+        | map(select(. != "")) | join("  ")' "$TMP/logs.jsonl" | sort | sed 's/^/   /'
+fi
+
+# --- 7: desliga a falha ------------------------------------------------------------------
+
+echo
+trap - INT
+desligar_falha

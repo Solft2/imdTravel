@@ -7,6 +7,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 
 import java.net.URI;
+import java.util.List;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,26 @@ class FidelityClientTest {
 
 		assertEquals("ana", response.user());
 		assertEquals(350, response.totalPoints());
+		server.verify();
+	}
+
+	@Test
+	void getsPointsLedgerForUser() {
+		RestClient.Builder builder = RestClient.builder();
+		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+		FidelityClient client = new FidelityClient(builder.build(), properties());
+
+		server.expect(requestTo(BASE_URL + "/points?user=ana"))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(withStatus(HttpStatus.OK)
+						.body("{\"user\":\"ana\",\"totalPoints\":350,\"entries\":[{\"cid\":\"cid-1\"}]}")
+						.contentType(MediaType.APPLICATION_JSON));
+
+		FidelityClient.PointsResponse response = client.getPoints("ana");
+
+		assertEquals("ana", response.user());
+		assertEquals(350, response.totalPoints());
+		assertEquals(List.of(new FidelityClient.PointsEntry("cid-1")), response.entries());
 		server.verify();
 	}
 
