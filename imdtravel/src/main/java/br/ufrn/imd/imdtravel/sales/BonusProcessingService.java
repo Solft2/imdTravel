@@ -15,6 +15,7 @@ import br.ufrn.imd.imdtravel.client.FidelityClient.BonusResponse;
 import br.ufrn.imd.imdtravel.client.FidelityClient.PointsEntry;
 import br.ufrn.imd.imdtravel.client.FidelityClient.PointsResponse;
 import br.ufrn.imd.imdtravel.context.CorrelationIdContext;
+import br.ufrn.imd.imdtravel.resilience.CircuitBreakerOpenException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -76,6 +77,11 @@ public class BonusProcessingService {
 		BonusResponse response;
 		try {
 			response = creditBonusWithSaleCorrelationId(attemptedBonus);
+		} catch (CircuitBreakerOpenException exception) {
+			logger.info(
+					"Fidelity circuit is open for transaction {}; bonus remains pending.",
+					id);
+			return attemptedBonus;
 		} catch (ResourceAccessException exception) {
 			if (isPreDeliveryConnectionFailure(exception)) {
 				logger.warn(
@@ -113,6 +119,11 @@ public class BonusProcessingService {
 		PointsResponse points;
 		try {
 			points = fidelityClient.getPoints(bonus.user());
+		} catch (CircuitBreakerOpenException exception) {
+			logger.info(
+					"Fidelity circuit is open while reconciling transaction {}; reconciliation will retry later.",
+					bonus.id());
+			return bonus;
 		} catch (RestClientException exception) {
 			logger.warn(
 					"Could not query Fidelity's points ledger for transaction {}; reconciliation will retry later.",

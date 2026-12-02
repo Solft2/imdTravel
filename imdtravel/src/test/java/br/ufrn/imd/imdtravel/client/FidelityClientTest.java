@@ -10,6 +10,7 @@ import java.net.URI;
 import java.util.List;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import br.ufrn.imd.imdtravel.resilience.DependencyCircuitBreakers;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -25,7 +26,8 @@ class FidelityClientTest {
 	void postsBonusAndMapsResponse() {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-		FidelityClient client = new FidelityClient(builder.build(), properties());
+		FidelityClient client = new FidelityClient(
+				builder.build(), properties(), new DependencyCircuitBreakers(2, 5000, 4));
 
 		server.expect(requestTo(BASE_URL + "/bonus"))
 				.andExpect(method(HttpMethod.POST))
@@ -45,7 +47,8 @@ class FidelityClientTest {
 	void getsPointsLedgerForUser() {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-		FidelityClient client = new FidelityClient(builder.build(), properties());
+		FidelityClient client = new FidelityClient(
+				builder.build(), properties(), new DependencyCircuitBreakers(2, 5000, 4));
 
 		server.expect(requestTo(BASE_URL + "/points?user=ana"))
 				.andExpect(method(HttpMethod.GET))

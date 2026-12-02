@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import br.ufrn.imd.imdtravel.client.FidelityClient;
 import br.ufrn.imd.imdtravel.context.CorrelationIdContext;
+import br.ufrn.imd.imdtravel.resilience.CircuitBreakerOpenException;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -137,6 +138,20 @@ class BonusProcessingServiceTest {
 	}
 
 	@Test
+	void keepsBonusPendingWhenFidelityCircuitIsOpen() throws IOException {
+		PendingBonus bonus = registerPendingBonusWithSale("bonus-1", "cid-1");
+		doThrow(new CircuitBreakerOpenException("fidelity", 3000, "circuit-open"))
+				.when(fidelityClient).creditBonus("ana", 350);
+
+		PendingBonus result = service.processBonus(bonus.id());
+
+		assertEquals(PendingBonus.State.PENDING, result.state());
+		assertEquals(1, result.attempts());
+		verify(fidelityClient).creditBonus("ana", 350);
+		verify(fidelityClient, never()).getPoints("ana");
+	}
+
+	@Test
 	void keepsBonusPendingWhenFidelityHostCannotBeResolved() throws IOException {
 		PendingBonus bonus = registerPendingBonus("bonus-1");
 		doThrow(new ResourceAccessException(
@@ -229,6 +244,20 @@ class BonusProcessingServiceTest {
 		PendingBonus bonus = registerPendingBonusWithSale("bonus-1", "cid-1");
 		pendingBonusRepository.updateState(bonus.id(), PendingBonus.State.RECONCILING);
 		doThrow(new ResourceAccessException("Fidelity points endpoint unavailable"))
+				.when(fidelityClient).getPoints("ana");
+
+		List<PendingBonus> results = service.processPendingBonuses();
+
+		assertEquals(PendingBonus.State.RECONCILING, results.getFirst().state());
+		verify(fidelityClient).getPoints("ana");
+		verify(fidelityClient, never()).creditBonus("ana", 350);
+	}
+
+	@Test
+	void keepsAmbiguousBonusInReconciliationWhenFidelityCircuitIsOpen() throws IOException {
+		PendingBonus bonus = registerPendingBonusWithSale("bonus-1", "cid-1");
+		pendingBonusRepository.updateState(bonus.id(), PendingBonus.State.RECONCILING);
+		doThrow(new CircuitBreakerOpenException("fidelity", 3000, "circuit-open"))
 				.when(fidelityClient).getPoints("ana");
 
 		List<PendingBonus> results = service.processPendingBonuses();
