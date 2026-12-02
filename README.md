@@ -42,6 +42,24 @@ O teste `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires` usa um
 servidor HTTP que demora a responder para verificar que o cliente interrompe a
 espera ao atingir o timeout.
 
+## Compra degradada com dados em cache (P6)
+
+O `/flight` e o `/convert` mantêm em memória a última resposta válida de cada
+dado. Quando o catálogo demora ou a cotação falha/incorpora um valor fora de
+`[5.00, 6.00]`, o IMDTravel reutiliza esse dado somente enquanto ele estiver
+dentro da idade máxima configurada. Isso permite concluir a compra sem expor
+valor inválido ou derivado de cotação inválida.
+
+| Variável | Padrão | Uso |
+|---|---:|---|
+| `FLIGHT_FALLBACK_MAX_AGE_MS` | 30000 ms | Idade máxima aceita para preço/disponibilidade em cache |
+| `EXCHANGE_FALLBACK_MAX_AGE_MS` | 30000 ms | Idade máxima aceita para cotação em cache |
+
+O preço em cache é separado por voo e dia. O cache da cotação é global por
+Exchange. Os dados rejeitados por idade não são usados. Quando há fallback,
+a resposta da compra permanece com `degraded: true` e inclui
+`flight-fallback` e/ou `exchange-fallback` em `degradations`.
+
 ## Fidelidade e entrega de bônus (P5)
 
 Toda venda confirmada cria um registro persistente na outbox de bônus antes de

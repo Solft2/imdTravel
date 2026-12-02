@@ -23,6 +23,8 @@ import java.util.List;
 
 import br.ufrn.imd.imdtravel.client.AirlinesHubClient;
 import br.ufrn.imd.imdtravel.client.ExchangeClient;
+import br.ufrn.imd.imdtravel.client.ExchangeFallbackException;
+import br.ufrn.imd.imdtravel.client.FlightFallbackException;
 import br.ufrn.imd.imdtravel.context.CorrelationIdContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -155,6 +157,38 @@ class BuyTicketServiceTest {
 		assertEquals(List.of("bonus-pending"), response.degradations());
 		verify(salesRepository).add(argThat(
 				sale -> "txn-1".equals(sale.transactionId())));
+	}
+
+	@Test
+	void completesWithCatalogAndExchangeFallbackData() throws Exception {
+		String flightCode = "IMD100";
+		String day = "2026-12-01";
+		AirlinesHubClient.FlightResponse cachedFlight =
+				new AirlinesHubClient.FlightResponse(
+						flightCode, day, new BigDecimal("350.50"), 20);
+		ExchangeClient.ConversionResponse cachedConversion =
+				new ExchangeClient.ConversionResponse(
+						new BigDecimal("5.50"),
+						OffsetDateTime.parse("2026-11-18T15:30:00-03:00"));
+
+		when(airlinesHubClient.getFlight(flightCode, day))
+				.thenThrow(new FlightFallbackException(
+						cachedFlight, new ResourceAccessException("flight timeout")));
+		when(exchangeClient.getConversion())
+				.thenThrow(new ExchangeFallbackException(
+						cachedConversion, new IllegalStateException("invalid rate")));
+		when(airlinesHubClient.sellFlight(flightCode, day))
+				.thenReturn(new AirlinesHubClient.SellResponse("txn-cache", 19));
+		stubBonusFlow(PendingBonus.State.COMPLETED);
+
+		BuyTicketResponse response = service.buy(new BuyTicketRequest(flightCode, day, "ana"));
+
+		assertEquals("txn-cache", response.transactionId());
+		assertTrue(response.degraded());
+		assertEquals(List.of("flight-fallback", "exchange-fallback"), response.degradations());
+		assertEquals(new BigDecimal("1927.75"), response.valueBRL());
+		verify(salesRepository).add(argThat(
+				sale -> "txn-cache".equals(sale.transactionId())));
 	}
 
 	private void stubBonusFlow(PendingBonus.State resultState) throws IOException {

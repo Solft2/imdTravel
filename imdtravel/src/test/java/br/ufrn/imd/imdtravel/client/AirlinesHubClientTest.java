@@ -85,6 +85,30 @@ class AirlinesHubClientTest {
 		server.verify();
 	}
 
+	@Test
+	void usesValidCachedFlightWhenCurrentResponseIsInvalid() {
+		RestClient.Builder builder = RestClient.builder();
+		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+		RestClient restClient = builder.build();
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), 30000);
+
+		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(withSuccess(
+						"{\"flight\":\"IM123\",\"day\":\"2026-11-18\",\"priceUSD\":325.50,\"seatsAvailable\":7}",
+						MediaType.APPLICATION_JSON));
+		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
+				.andExpect(method(HttpMethod.GET))
+				.andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+
+		assertEquals(new BigDecimal("325.50"), client.getFlight(FLIGHT, DAY).priceUSD());
+		FlightFallbackException fallback = assertThrows(
+				FlightFallbackException.class, () -> client.getFlight(FLIGHT, DAY));
+		assertEquals(new BigDecimal("325.50"), fallback.response().priceUSD());
+		server.verify();
+	}
+
 	private ExternalServicesProperties properties() {
 		ExternalServicesProperties properties = new ExternalServicesProperties();
 		properties.getAirlineshub().setBaseUrl(URI.create(BASE_URL));

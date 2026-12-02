@@ -3,12 +3,17 @@ package br.ufrn.imd.imdtravel.client;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.util.UriComponentsBuilder;
 
 @Component
@@ -20,12 +25,23 @@ public class ExchangeClient {
     private final RestClient restClient;
 
     private final URI baseUrl;
+    private final long fallbackMaxAgeMs;
+    private volatile CachedConversion cachedConversion;
 
     public ExchangeClient(
             @Qualifier("exchangeRestClient") RestClient restClient,
             ExternalServicesProperties properties) {
+        this(restClient, properties, 30000);
+    }
+
+    @Autowired
+    public ExchangeClient(
+            @Qualifier("exchangeRestClient") RestClient restClient,
+            ExternalServicesProperties properties,
+            @Value("${EXCHANGE_FALLBACK_MAX_AGE_MS:30000}") long fallbackMaxAgeMs) {
         this.restClient = restClient;
         this.baseUrl = properties.getExchange().getBaseUrl();
+        this.fallbackMaxAgeMs = fallbackMaxAgeMs;
     }
 
     public ConversionResponse getConversion() {
@@ -34,25 +50,39 @@ public class ExchangeClient {
                 .build()
                 .toUri();
 
-        ConversionResponse response = restClient.get()
-                .uri(uri)
-                .retrieve()
-                .body(ConversionResponse.class);
+        try {
+            ConversionResponse response = restClient.get()
+                    .uri(uri)
+                    .retrieve()
+                    .body(ConversionResponse.class);
+            validateAndCache(response);
+            return response;
+        } catch (RestClientException | IllegalStateException exception) {
+            CachedConversion cached = cachedConversion;
+            if (cached != null
+                    && Duration.between(cached.cachedAt(), Instant.now()).toMillis() <= fallbackMaxAgeMs) {
+                throw new ExchangeFallbackException(cached.response(), exception);
+            }
+            throw exception;
+        }
+    }
 
+    private void validateAndCache(ConversionResponse response) {
         if (response == null || response.rate() == null) {
             throw new IllegalStateException("Exchange retornou uma cotação inválida.");
         }
-
         if (response.rate().compareTo(MIN_RATE) < 0
                 || response.rate().compareTo(MAX_RATE) > 0) {
             throw new IllegalStateException(
                     "Cotação inválida recebida do Exchange: " + response.rate()
             );
         }
-
-        return response;
+        cachedConversion = new CachedConversion(response, Instant.now());
     }
 
     public record ConversionResponse(BigDecimal rate, OffsetDateTime asOf) {
+    }
+
+    private record CachedConversion(ConversionResponse response, Instant cachedAt) {
     }
 }
