@@ -8,6 +8,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import br.ufrn.imd.imdtravel.resilience.CircuitBreaker;
+import br.ufrn.imd.imdtravel.resilience.CircuitBreakerOpenException;
+import br.ufrn.imd.imdtravel.resilience.DependencyCircuitBreakers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,25 +26,36 @@ public class AirlinesHubClient {
 
 	private final RestClient flightRestClient;
 	private final RestClient sellRestClient;
+	private final CircuitBreaker flightCircuitBreaker;
+	private final CircuitBreaker sellCircuitBreaker;
 
 	private final URI baseUrl;
 	private final long fallbackMaxAgeMs;
 	private final String catalogFlights;
 	private final String catalogBasePrices;
-	private final java.math.BigDecimal catalogPriceStep;
+	private final BigDecimal catalogPriceStep;
 	private final java.time.LocalDate catalogStartDate;
 	private final int catalogDays;
 	private final int catalogSeats;
 	private final Map<String, CachedFlight> flightCache = new ConcurrentHashMap<>();
 
 	public AirlinesHubClient(
-			@Qualifier("flightRestClient") RestClient flightRestClient,
-			@Qualifier("sellRestClient") RestClient sellRestClient,
+			RestClient flightRestClient,
+			RestClient sellRestClient,
 			ExternalServicesProperties properties) {
+		this(flightRestClient, sellRestClient, properties, defaultCircuitBreakers());
+	}
+
+	public AirlinesHubClient(
+			RestClient flightRestClient,
+			RestClient sellRestClient,
+			ExternalServicesProperties properties,
+			DependencyCircuitBreakers circuitBreakers) {
 		this(
 				flightRestClient,
 				sellRestClient,
 				properties,
+				circuitBreakers,
 				30000,
 				"IMD100,IMD200,IMD300",
 				"350.50,420.50,510.50",
@@ -60,6 +74,7 @@ public class AirlinesHubClient {
 				flightRestClient,
 				sellRestClient,
 				properties,
+				defaultCircuitBreakers(),
 				fallbackMaxAgeMs,
 				"IMD100,IMD200,IMD300",
 				"350.50,420.50,510.50",
@@ -83,6 +98,7 @@ public class AirlinesHubClient {
 				flightRestClient,
 				sellRestClient,
 				properties,
+				defaultCircuitBreakers(),
 				fallbackMaxAgeMs,
 				catalogFlights,
 				catalogBasePrices,
@@ -92,11 +108,37 @@ public class AirlinesHubClient {
 				20);
 	}
 
+	public AirlinesHubClient(
+			RestClient flightRestClient,
+			RestClient sellRestClient,
+			ExternalServicesProperties properties,
+			long fallbackMaxAgeMs,
+			String catalogFlights,
+			String catalogBasePrices,
+			BigDecimal catalogPriceStep,
+			java.time.LocalDate catalogStartDate,
+			int catalogDays,
+			int catalogSeats) {
+		this(
+				flightRestClient,
+				sellRestClient,
+				properties,
+				defaultCircuitBreakers(),
+				fallbackMaxAgeMs,
+				catalogFlights,
+				catalogBasePrices,
+				catalogPriceStep,
+				catalogStartDate,
+				catalogDays,
+				catalogSeats);
+	}
+
 	@Autowired
 	public AirlinesHubClient(
 			@Qualifier("flightRestClient") RestClient flightRestClient,
 			@Qualifier("sellRestClient") RestClient sellRestClient,
 			ExternalServicesProperties properties,
+			DependencyCircuitBreakers circuitBreakers,
 			@Value("${FLIGHT_FALLBACK_MAX_AGE_MS:30000}") long fallbackMaxAgeMs,
 			@Value("${CATALOG_FLIGHTS:IMD100,IMD200,IMD300}") String catalogFlights,
 			@Value("${CATALOG_BASE_PRICES:350.50,420.50,510.50}") String catalogBasePrices,
@@ -112,6 +154,8 @@ public class AirlinesHubClient {
 		}
 		this.flightRestClient = flightRestClient;
 		this.sellRestClient = sellRestClient;
+		this.flightCircuitBreaker = circuitBreakers.airlinesHubFlight();
+		this.sellCircuitBreaker = circuitBreakers.airlinesHubSell();
 		this.baseUrl = properties.getAirlineshub().getBaseUrl();
 		this.fallbackMaxAgeMs = fallbackMaxAgeMs;
 		this.catalogFlights = catalogFlights;
@@ -123,6 +167,20 @@ public class AirlinesHubClient {
 	}
 
 	public FlightResponse getFlight(String flight, String day) {
+		try {
+			FlightResponse response = flightCircuitBreaker.execute(() -> requestFlight(flight, day));
+			flightCache.put(flight + "|" + day, new CachedFlight(response, Instant.now()));
+			return response;
+		} catch (HttpClientErrorException exception) {
+			throw exception;
+		} catch (RestClientException | IllegalStateException exception) {
+			return useFlightFallback(flight, day, exception);
+		} catch (CircuitBreakerOpenException exception) {
+			return useFlightFallback(flight, day, exception);
+		}
+	}
+
+	private FlightResponse requestFlight(String flight, String day) {
 		URI uri = UriComponentsBuilder.fromUri(baseUrl)
 				.pathSegment("flight")
 				.queryParam("flight", flight)
@@ -131,40 +189,34 @@ public class AirlinesHubClient {
 				.encode()
 				.toUri();
 
-		try {
-			FlightResponse response = flightRestClient.get()
-					.uri(uri)
-					.retrieve()
-					.body(FlightResponse.class);
-			if (response == null) {
-				throw new IllegalStateException("AirlinesHub retornou um voo vazio.");
-			}
-			if (!flight.equals(response.flight())
-					|| !day.equals(response.day())
-					|| response.priceUSD() == null
-					|| response.priceUSD().signum() <= 0
-					|| response.seatsAvailable() < 0) {
-				throw new IllegalStateException("AirlinesHub retornou dados de voo inválidos.");
-			}
-			flightCache.put(flight + "|" + day, new CachedFlight(response, Instant.now()));
-			return response;
-		} catch (RestClientException | IllegalStateException exception) {
-			if (exception instanceof HttpClientErrorException) {
-				throw exception;
-			}
-			CachedFlight cached = flightCache.get(flight + "|" + day);
-			if (cached == null) {
-				FlightResponse localFallback = createLocalCatalogFallback(flight, day);
-				if (localFallback != null) {
-					cached = new CachedFlight(localFallback, Instant.now());
-					flightCache.put(flight + "|" + day, cached);
-				}
-			}
-			if (cached != null && isWithinFallbackAge(cached.cachedAt())) {
-				throw new FlightFallbackException(cached.response(), exception);
-			}
-			throw exception;
+		FlightResponse response = flightRestClient.get()
+				.uri(uri)
+				.retrieve()
+				.body(FlightResponse.class);
+		if (response == null
+				|| !flight.equals(response.flight())
+				|| !day.equals(response.day())
+				|| response.priceUSD() == null
+				|| response.priceUSD().signum() <= 0
+				|| response.seatsAvailable() < 0) {
+			throw new IllegalStateException("AirlinesHub retornou dados de voo inválidos.");
 		}
+		return response;
+	}
+
+	private FlightResponse useFlightFallback(String flight, String day, RuntimeException cause) {
+		CachedFlight cached = flightCache.get(flight + "|" + day);
+		if (cached == null) {
+			FlightResponse localFallback = createLocalCatalogFallback(flight, day);
+			if (localFallback != null) {
+				cached = new CachedFlight(localFallback, Instant.now());
+				flightCache.put(flight + "|" + day, cached);
+			}
+		}
+		if (cached != null && isWithinFallbackAge(cached.cachedAt())) {
+			throw new FlightFallbackException(cached.response(), cause);
+		}
+		throw cause;
 	}
 
 	private boolean isWithinFallbackAge(Instant cachedAt) {
@@ -212,18 +264,24 @@ public class AirlinesHubClient {
 		return null;
 	}
 
-	public SellResponse sellFlight(String flight, String day) {
-		URI uri = UriComponentsBuilder.fromUri(baseUrl)
-				.pathSegment("sell")
-				.build()
-				.toUri();
+	private static DependencyCircuitBreakers defaultCircuitBreakers() {
+		return new DependencyCircuitBreakers(2, 5000, 4);
+	}
 
-		return sellRestClient.post()
-				.uri(uri)
-				.contentType(MediaType.APPLICATION_JSON)
-				.body(new SellRequest(flight, day))
-				.retrieve()
-				.body(SellResponse.class);
+	public SellResponse sellFlight(String flight, String day) {
+		return sellCircuitBreaker.execute(() -> {
+			URI uri = UriComponentsBuilder.fromUri(baseUrl)
+					.pathSegment("sell")
+					.build()
+					.toUri();
+
+			return sellRestClient.post()
+					.uri(uri)
+					.contentType(MediaType.APPLICATION_JSON)
+					.body(new SellRequest(flight, day))
+					.retrieve()
+					.body(SellResponse.class);
+		}, response -> response == null || response.transactionId() == null);
 	}
 
 	public record FlightResponse(String flight, String day, BigDecimal priceUSD, int seatsAvailable) {

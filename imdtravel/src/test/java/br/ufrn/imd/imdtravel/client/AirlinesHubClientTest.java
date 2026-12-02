@@ -12,6 +12,7 @@ import java.math.BigDecimal;
 import java.net.URI;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import br.ufrn.imd.imdtravel.resilience.DependencyCircuitBreakers;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -32,7 +33,8 @@ class AirlinesHubClientTest {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 		RestClient restClient = builder.build();
-		AirlinesHubClient client = new AirlinesHubClient(restClient, restClient, properties());
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), circuitBreakers());
 
 		server.expect(requestTo(BASE_URL + "/flight?flight=" + FLIGHT + "&day=" + DAY))
 				.andExpect(method(HttpMethod.GET))
@@ -54,7 +56,8 @@ class AirlinesHubClientTest {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 		RestClient restClient = builder.build();
-		AirlinesHubClient client = new AirlinesHubClient(restClient, restClient, properties());
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), circuitBreakers());
 
 		server.expect(requestTo(BASE_URL + "/sell"))
 				.andExpect(method(HttpMethod.POST))
@@ -75,7 +78,8 @@ class AirlinesHubClientTest {
 		RestClient.Builder builder = RestClient.builder();
 		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 		RestClient restClient = builder.build();
-		AirlinesHubClient client = new AirlinesHubClient(restClient, restClient, properties());
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), circuitBreakers());
 
 		server.expect(requestTo(BASE_URL + "/sell"))
 				.andExpect(method(HttpMethod.POST))
@@ -131,6 +135,29 @@ class AirlinesHubClientTest {
 		FlightFallbackException fallback = assertThrows(
 				FlightFallbackException.class, () -> client.getFlight(FLIGHT, DAY));
 		assertEquals(new BigDecimal("325.50"), fallback.response().priceUSD());
+		server.verify();
+	}
+
+	@Test
+	void usesFlightFallbackWhenCircuitBreakerIsOpen() {
+		RestClient.Builder builder = RestClient.builder();
+		MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+		RestClient restClient = builder.build();
+		DependencyCircuitBreakers circuitBreakers = new DependencyCircuitBreakers(1, 5000, 4);
+		AirlinesHubClient client = new AirlinesHubClient(
+				restClient, restClient, properties(), circuitBreakers);
+
+		server.expect(requestTo(BASE_URL + "/flight?flight=IMD100&day=2026-12-01"))
+				.andRespond(withStatus(HttpStatus.GATEWAY_TIMEOUT));
+
+		FlightFallbackException firstFallback = assertThrows(
+				FlightFallbackException.class, () -> client.getFlight("IMD100", "2026-12-01"));
+		FlightFallbackException openCircuitFallback = assertThrows(
+				FlightFallbackException.class, () -> client.getFlight("IMD100", "2026-12-01"));
+
+		assertEquals(firstFallback.response(), openCircuitFallback.response());
+		assertEquals(1, circuitBreakers.airlinesHubFlight().snapshot().totalCalls());
+		assertEquals(1, circuitBreakers.airlinesHubFlight().snapshot().rejectedCalls());
 		server.verify();
 	}
 
@@ -206,5 +233,9 @@ class AirlinesHubClientTest {
 		ExternalServicesProperties properties = new ExternalServicesProperties();
 		properties.getAirlineshub().setBaseUrl(URI.create(BASE_URL));
 		return properties;
+	}
+
+	private DependencyCircuitBreakers circuitBreakers() {
+		return new DependencyCircuitBreakers(2, 5000, 4);
 	}
 }

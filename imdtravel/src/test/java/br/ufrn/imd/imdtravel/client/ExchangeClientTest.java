@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import br.ufrn.imd.imdtravel.resilience.DependencyCircuitBreakers;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -114,6 +115,30 @@ class ExchangeClientTest {
     }
 
     @Test
+    void usesRateFallbackWhenCircuitBreakerIsOpen() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        DependencyCircuitBreakers circuitBreakers = new DependencyCircuitBreakers(1, 5000, 4);
+        server.expect(requestTo(BASE_URL + "/convert"))
+                .andRespond(withSuccess(
+                        conversionJson("0", OffsetDateTime.now()),
+                        MediaType.APPLICATION_JSON));
+
+        ExchangeClient client = new ExchangeClient(
+                builder.build(), properties(), circuitBreakers);
+
+        ExchangeFallbackException firstFallback = assertThrows(
+                ExchangeFallbackException.class, client::getConversion);
+        ExchangeFallbackException openCircuitFallback = assertThrows(
+                ExchangeFallbackException.class, client::getConversion);
+
+        assertEquals(firstFallback.response(), openCircuitFallback.response());
+        assertEquals(1, circuitBreakers.exchange().snapshot().totalCalls());
+        assertEquals(1, circuitBreakers.exchange().snapshot().rejectedCalls());
+        server.verify();
+    }
+
+    @Test
     void usesFallbackWhenConversionHasNoSourceTimestamp() {
         ExchangeClient client = createClient("{\"rate\":5.25}");
 
@@ -166,7 +191,7 @@ class ExchangeClientTest {
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess(responseBody, MediaType.APPLICATION_JSON));
 
-        return new ExchangeClient(builder.build(), properties());
+        return new ExchangeClient(builder.build(), properties(), new DependencyCircuitBreakers(2, 5000, 4));
     }
 
     private ExternalServicesProperties properties() {
