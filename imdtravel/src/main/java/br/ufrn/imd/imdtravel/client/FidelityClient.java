@@ -3,6 +3,7 @@ package br.ufrn.imd.imdtravel.client;
 import java.net.URI;
 
 import br.ufrn.imd.imdtravel.config.ExternalServicesProperties;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -14,7 +15,9 @@ public class FidelityClient {
 	private final RestClient restClient;
 	private final URI baseUrl;
 
-	public FidelityClient(RestClient restClient, ExternalServicesProperties properties) {
+	public FidelityClient(
+			@Qualifier("fidelityRestClient") RestClient restClient,
+			ExternalServicesProperties properties) {
 		this.restClient = restClient;
 		this.baseUrl = properties.getFidelity().getBaseUrl();
 	}

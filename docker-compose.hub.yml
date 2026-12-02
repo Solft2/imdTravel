@@ -5,7 +5,8 @@
 #   2. curl http://localhost:8080/health
 #
 # Os serviços auxiliares usam imagens publicadas para linux/amd64 e linux/arm64.
-# Use IMAGE_TAG=baseline para executar sem a injeção de falhas da Parte 2.
+# Para selecionar outra versão dessas imagens: IMAGE_TAG=... docker compose up
+# Para usar a versão base: IMAGE_TAG=baseline docker compose up
 
 x-healthcheck: &healthcheck
   test: ["CMD-SHELL", "curl -fsS http://localhost:$${PORT}/health"]
@@ -60,6 +61,11 @@ services:
     environment:
       PORT: 8080
       SALES_DIR: /data
+      HTTP_CONNECT_TIMEOUT_MS: ${HTTP_CONNECT_TIMEOUT_MS:-100}
+      FLIGHT_READ_TIMEOUT_MS: ${FLIGHT_READ_TIMEOUT_MS:-900}
+      EXCHANGE_READ_TIMEOUT_MS: ${EXCHANGE_READ_TIMEOUT_MS:-500}
+      SELL_READ_TIMEOUT_MS: ${SELL_READ_TIMEOUT_MS:-1200}
+      FIDELITY_READ_TIMEOUT_MS: ${FIDELITY_READ_TIMEOUT_MS:-300}
       AIRLINESHUB_URL: http://airlineshub:8080
       EXCHANGE_URL: http://exchange:8080
       FIDELITY_URL: http://fidelity:8080
