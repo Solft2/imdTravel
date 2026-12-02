@@ -2,13 +2,15 @@ package br.ufrn.imd.imdtravel.sales;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.NoSuchElementException;
 
 import br.ufrn.imd.imdtravel.client.FidelityClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
@@ -16,6 +18,7 @@ import org.springframework.web.client.RestClientException;
 @Service
 public class BonusProcessingService {
 
+	private static final Logger logger = LoggerFactory.getLogger(BonusProcessingService.class);
 	private static final Object PROCESSING_LOCK = new Object();
 
 	private final FidelityClient fidelityClient;
@@ -61,22 +64,32 @@ public class BonusProcessingService {
 		try {
 			fidelityClient.creditBonus(attemptedBonus.user(), attemptedBonus.points());
 		} catch (ResourceAccessException exception) {
-			if (isConnectionRefused(exception)) {
+			if (isPreDeliveryConnectionFailure(exception)) {
+				logger.warn(
+						"Fidelity connection failed before bonus delivery for transaction {}; leaving bonus pending.",
+						id,
+						exception);
 				return attemptedBonus;
 			}
+			logger.warn(
+					"Fidelity bonus delivery outcome is ambiguous for transaction {}; marking it unknown.",
+					id,
+					exception);
 			return pendingBonusRepository.updateState(id, PendingBonus.State.UNKNOWN);
 		} catch (RestClientException exception) {
+			logger.warn(
+					"Fidelity bonus delivery outcome is ambiguous for transaction {}; marking it unknown.",
+					id,
+					exception);
 			return pendingBonusRepository.updateState(id, PendingBonus.State.UNKNOWN);
 		}
 
 		return pendingBonusRepository.updateState(id, PendingBonus.State.COMPLETED);
 	}
 
-	private boolean isConnectionRefused(Throwable failure) {
+	private boolean isPreDeliveryConnectionFailure(Throwable failure) {
 		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-			if (cause instanceof ConnectException
-					&& cause.getMessage() != null
-					&& cause.getMessage().toLowerCase(Locale.ROOT).contains("refused")) {
+			if (cause instanceof ConnectException || cause instanceof UnknownHostException) {
 				return true;
 			}
 		}

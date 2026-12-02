@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -68,11 +69,11 @@ class BonusProcessingServiceTest {
 	}
 
 	@Test
-	void keepsBonusPendingWhenConnectionIsRefused() throws IOException {
+	void keepsBonusPendingForConnectExceptionRegardlessOfMessage() throws IOException {
 		PendingBonus bonus = registerPendingBonus("bonus-1");
 		doThrow(new ResourceAccessException(
-				"Fidelity connection refused",
-				new ConnectException("Connection refused")))
+				"Could not connect to Fidelity",
+				new ConnectException("Could not connect")))
 				.when(fidelityClient).creditBonus("ana", 350);
 
 		PendingBonus result = service.processBonus(bonus.id());
@@ -80,6 +81,21 @@ class BonusProcessingServiceTest {
 		assertEquals(PendingBonus.State.PENDING, result.state());
 		assertEquals(1, result.attempts());
 		assertNotNull(result.lastAttemptAt());
+		assertEquals(result, newRepository().findById(bonus.id()).orElseThrow());
+	}
+
+	@Test
+	void keepsBonusPendingWhenFidelityHostCannotBeResolved() throws IOException {
+		PendingBonus bonus = registerPendingBonus("bonus-1");
+		doThrow(new ResourceAccessException(
+				"Fidelity host could not be resolved",
+				new UnknownHostException("fidelity")))
+				.when(fidelityClient).creditBonus("ana", 350);
+
+		PendingBonus result = service.processBonus(bonus.id());
+
+		assertEquals(PendingBonus.State.PENDING, result.state());
+		assertEquals(1, result.attempts());
 		assertEquals(result, newRepository().findById(bonus.id()).orElseThrow());
 	}
 
@@ -119,6 +135,23 @@ class BonusProcessingServiceTest {
 
 		assertEquals(PendingBonus.State.UNKNOWN, result.state());
 		verifyNoInteractions(fidelityClient);
+	}
+
+	@Test
+	void processPendingBonusesCreditsEachPendingBonusOnlyOnce() throws IOException {
+		PendingBonus first = registerPendingBonus("bonus-batch-1");
+		PendingBonus second = registerPendingBonus("bonus-batch-2");
+		when(fidelityClient.creditBonus("ana", 350))
+				.thenReturn(new FidelityClient.BonusResponse("ana", 350));
+
+		service.processPendingBonuses();
+		service.processPendingBonuses();
+
+		assertEquals(PendingBonus.State.COMPLETED,
+				pendingBonusRepository.findById(first.id()).orElseThrow().state());
+		assertEquals(PendingBonus.State.COMPLETED,
+				pendingBonusRepository.findById(second.id()).orElseThrow().state());
+		verify(fidelityClient, times(2)).creditBonus("ana", 350);
 	}
 
 	@Test

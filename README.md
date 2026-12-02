@@ -42,6 +42,28 @@ O teste `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires` usa um
 servidor HTTP que demora a responder para verificar que o cliente interrompe a
 espera ao atingir o timeout.
 
+## Fidelidade e entrega de bônus (P5)
+
+Toda venda confirmada cria um registro persistente na outbox de bônus antes de
+a aplicação tentar o crédito no Fidelity. Uma falha antes de estabelecer a
+conexão, como conexão recusada ou nome do host ainda não resolvido, deixa o
+bônus no estado `PENDING`; o scheduler tenta novamente até receber a
+confirmação do serviço e então muda o estado para `COMPLETED`.
+
+| Variável | Padrão | Uso |
+|---|---:|---|
+| `BONUS_PROCESSING_INITIAL_DELAY_MS` | 1000 ms | Primeira execução do scheduler após a inicialização |
+| `BONUS_PROCESSING_INTERVAL_MS` | 30000 ms | Intervalo entre varreduras da outbox |
+| `FIDELITY_READ_TIMEOUT_MS` | 300 ms | Tempo máximo de espera pelo crédito |
+
+O registro por transação impede que uma venda repetida crie um segundo bônus.
+O bloqueio do processamento e os estados persistentes impedem que o mesmo
+registro seja enviado concorrentemente ou reenviado depois de concluído.
+O timeout ambíguo é registrado como `UNKNOWN`; nesse caso o código não faz
+retry automático, evitando crédito duplicado porque o Fidelity não oferece
+chave de idempotência. A falha prevista do cenário de crash é a conexão
+recusada, que mantém o registro `PENDING` e permite o retry seguro.
+
 ## Equipe
 
 Trabalho realizado em colaboração por:
