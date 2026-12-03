@@ -56,6 +56,7 @@ valor inválido ou derivado de cotação inválida.
 |---|---:|---|
 | `FLIGHT_FALLBACK_MAX_AGE_MS` | 30000 ms | Idade máxima aceita para preço/disponibilidade em cache |
 | `EXCHANGE_FALLBACK_MAX_AGE_MS` | 30000 ms | Idade máxima aceita para cotação em cache |
+| `EXCHANGE_INITIAL_RATE` | 5.50 | Cotação inicial segura usada se o processo iniciar sem cache |
 
 O preço em cache é separado por voo e dia. O cache da cotação é global por
 Exchange. Os dados rejeitados por idade não são usados. Quando há fallback,
@@ -68,9 +69,18 @@ Configurar a idade máxima como `0` desativa o fallback daquele dado.
 Se o processo iniciar sem cache, o IMDTravel possui dados locais seguros
 de partida:
 
-- O catálogo usa `CATALOG_FLIGHTS`, `CATALOG_BASE_PRICES`,
-  `CATALOG_PRICE_STEP_PER_DAY`, `CATALOG_START_DATE`, `CATALOG_DAYS` e
-  `CATALOG_SEATS` para calcular os dados determinísticos do par voo/dia.
+- O catálogo usa estes valores determinísticos, compartilhados com o
+  AirlinesHub:
+
+  | Variável | Padrão | Uso |
+  |---|---:|---|
+  | `CATALOG_FLIGHTS` | `IMD100,IMD200,IMD300` | Voos disponíveis no catálogo local |
+  | `CATALOG_BASE_PRICES` | `350.50,420.50,510.50` | Preço-base correspondente a cada voo |
+  | `CATALOG_PRICE_STEP_PER_DAY` | `12.25` | Variação diária determinística do preço |
+  | `CATALOG_START_DATE` | `2026-12-01` | Primeiro dia do catálogo |
+  | `CATALOG_DAYS` | `7` | Quantidade de dias no catálogo |
+  | `CATALOG_SEATS` | `20` | Estoque inicial por voo/dia |
+
 - O Exchange usa `EXCHANGE_INITIAL_RATE` como cotação inicial, limitado a
   `[5.00, 6.00]`.
 
@@ -146,15 +156,21 @@ Sem dado dentro da idade máxima, a falha tipada do circuito resulta em HTTP 503
 
 ## Rastreabilidade das propriedades P1–P7
 
+Os nomes dos padrões abaixo seguem a lista de padrões da disciplina e a
+referência bibliográfica indicada na especificação. Circuit Breaker é o
+mecanismo implementado em P7; como esse nome não aparece na lista, sua
+correspondência é descrita pelos padrões de controles protetivos e descarte de
+carga.
+
 | Propriedade | Estratégia / padrão adotado | Código | Evidência |
 |---|---|---|---|
-| **P1 – Prazo total** | Timeouts por chamada, com orçamento agregado e margem para processamento interno | [`RestClientConfig.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/config/RestClientConfig.java) | `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires`, `#acceptsTimeoutsWithinTheFourSecondExternalBudget`, `#rejectsTimeoutsThatExceedTheFourSecondExternalBudget`; `./testes-p2.sh` mede respostas com dependências pausadas e falhas injetadas |
-| **P2 – Nenhum valor inválido** | Validar a cotação no intervalo contratual [5.00, 6.00]; quando inválida, usar apenas fallback válido ou não vender | [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `ExchangeClientTest#rejectsRateBelowMinimum`, `#rejectsRateAboveMaximum`; `BuyTicketServiceTest#rejectsInvalidExchangeRateBeforeSellingOrRecording`; `./testes-p2.sh` |
-| **P3 – No máximo um assento** | Uma única tentativa de `/sell`; em resultado incerto, informar `sell-unknown`, sem retry nem registro de venda | [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketServiceTest#returnsUnknownSaleWhenSellCommunicationFailsWithoutRetryingOrRecording`, `#returnsUnknownSaleWhenSellConnectionClosesAfterTheSale`; `BuyTicketControllerTest#returnsOkWhenSaleOutcomeIsUnknown` |
-| **P4 – Resposta honesta** | Distinguir venda confirmada (`201`) de resultado desconhecido (`200`); sinalizar compra degradada e motivo | [`BuyTicketController.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/controller/BuyTicketController.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketControllerTest#returnsCreatedWhenSaleIsConfirmed`, `#returnsOkWhenSaleOutcomeIsUnknown`; `BuyTicketServiceTest#returnsPendingDegradationWhenBonusProcessingLeavesBonusPending`, `#reportsUnknownBonusAsUnknownDegradation` |
-| **P5 – Fidelity não essencial** | Outbox persistente, retry pré-entrega e reconciliação do ledger por correlation ID antes de repetir uma entrega ambígua | [`PendingBonusRepository.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/PendingBonusRepository.java), [`BonusProcessingService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BonusProcessingService.java), [`FidelityClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/FidelityClient.java) | `FidelityClientTest#getsPointsLedgerForUser`, `BonusProcessingServiceTest#completesAmbiguousDeliveryWithoutResendingWhenLedgerContainsCorrelationId`, `#retriesAfterThePointsLedgerConfirmsAnAbruptlyClosedRequestWasNotApplied`; `./testes-p2.sh` |
-| **P6 – Compra possível sob Tempo e Resposta** | Cache por voo/data e cotação validada, limites de idade e dados determinísticos locais para inicialização fria | [`AirlinesHubClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/AirlinesHubClient.java), [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `AirlinesHubClientTest#doesNotUseExpiredCachedFlightFallback`, `ExchangeClientTest#doesNotUseRateWhoseSourceTimestampIsOlderThanMaxAge`, `BuyTicketServiceTest#completesWithCatalogAndExchangeFallbackData`; `./testes-p2.sh` |
-| **P7 – Falha rápida** | Circuit breaker por operação, sondagem half-open e limite de chamadas concorrentes | [`CircuitBreaker.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/CircuitBreaker.java), [`DependencyCircuitBreakers.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/DependencyCircuitBreakers.java) | `CircuitBreakerTest`; `GET /status`; `./testes-p2.sh` |
+| **P1 – Prazo total** | **Limiar Realista (Realistic Threshold):** timeouts por chamada e orçamento agregado, com margem para processamento interno | [`RestClientConfig.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/config/RestClientConfig.java) | `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires`, `#acceptsTimeoutsWithinTheFourSecondExternalBudget`, `#rejectsTimeoutsThatExceedTheFourSecondExternalBudget`; `./testes-p2.sh` mede respostas com dependências pausadas e falhas injetadas |
+| **P2 – Nenhum valor inválido** | **Verificação Completa de Parâmetros (Complete Parameter Checking):** validar a cotação em [5.00, 6.00] antes de vender; usar apenas fallback válido ou não vender | [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `ExchangeClientTest#rejectsRateBelowMinimum`, `#rejectsRateAboveMaximum`; `BuyTicketServiceTest#rejectsInvalidExchangeRateBeforeSellingOrRecording`; `./testes-p2.sh` |
+| **P3 – No máximo um assento** | **Limite de Tentativas (Limit Retries):** não repetir `/sell` após resultado incerto; uma única tentativa evita consumir outro assento | [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketServiceTest#returnsUnknownSaleWhenSellCommunicationFailsWithoutRetryingOrRecording`, `#returnsUnknownSaleWhenSellConnectionClosesAfterTheSale`; `BuyTicketControllerTest#returnsOkWhenSaleOutcomeIsUnknown` |
+| **P4 – Resposta honesta** | **Acknowledgement** e **Manipulador de Erros (Error Handler):** distinguir venda confirmada (`201`) de resultado desconhecido (`200`) e declarar degradações | [`BuyTicketController.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/controller/BuyTicketController.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketControllerTest#returnsCreatedWhenSaleIsConfirmed`, `#returnsOkWhenSaleOutcomeIsUnknown`; `BuyTicketServiceTest#returnsPendingDegradationWhenBonusProcessingLeavesBonusPending`, `#reportsUnknownBonusAsUnknownDegradation` |
+| **P5 – Fidelity não essencial** | **Trabalho Adiável (Deferrable Work)**, **Roll-Forward**, **Checkpoint** e **O que Salvar (What to Save):** persistir o bônus pendente e reconciliar pelo correlation ID antes de repetir entrega ambígua | [`PendingBonusRepository.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/PendingBonusRepository.java), [`BonusProcessingService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BonusProcessingService.java), [`FidelityClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/FidelityClient.java) | `FidelityClientTest#getsPointsLedgerForUser`, `BonusProcessingServiceTest#completesAmbiguousDeliveryWithoutResendingWhenLedgerContainsCorrelationId`, `#retriesAfterThePointsLedgerConfirmsAnAbruptlyClosedRequestWasNotApplied`; `./testes-p2.sh` |
+| **P6 – Compra possível sob Tempo e Resposta** | **Atravessar os Transientes (Riding Over Transients)** e **Dado Marcado (Marked Data):** usar cache validado dentro da idade máxima e sinalizar a compra degradada | [`AirlinesHubClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/AirlinesHubClient.java), [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `AirlinesHubClientTest#doesNotUseExpiredCachedFlightFallback`, `ExchangeClientTest#doesNotUseRateWhoseSourceTimestampIsOlderThanMaxAge`, `BuyTicketServiceTest#completesWithCatalogAndExchangeFallbackData`; `./testes-p2.sh` |
+| **P7 – Falha rápida** | **Controles Automáticos Protetivos (Protective Automatic Controls)**, **Descartar Carga (Shed Load)** e **Limiar Realista (Realistic Threshold):** implementar circuit breaker, sondagem half-open e limite de chamadas concorrentes | [`CircuitBreaker.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/CircuitBreaker.java), [`DependencyCircuitBreakers.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/DependencyCircuitBreakers.java) | `CircuitBreakerTest`; `GET /status`; `./testes-p2.sh` |
 
 ### Parâmetros de tolerância (P1–P7)
 

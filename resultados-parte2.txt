@@ -1,0 +1,64 @@
+
+== P1. Prazo máximo com dependências pausadas
+  ok P1: compra com airlineshub pausado (2.272085s)
+  ok P1: compra com exchange pausado (1.268011s)
+  ok P1: compra com fidelity pausado (0.735746s)
+
+== P1. Prazo máximo com falha injetada
+  ok P1: falha em GET /flight (1.797654s)
+
+== P2/P6. Cotação inválida usa fallback válido antes de vender
+  ok P1: falha em GET /convert (0.474213s)
+  ok P2/P6: compra continua possível com a cotação de fallback
+  ok P2: cotação usada e valor derivado permanecem válidos
+  ok P6: resposta declara o fallback do Exchange
+  ok P2/P6: uma venda válida consumiu exatamente um assento
+  ok P2/P6: compra confirmada foi persistida
+
+== P3/P4. Venda ambígua não é repetida e a resposta é explícita
+  ok P1: omissão da resposta em POST /sell (1.254849s)
+  ok P4: resultado de venda incerto usa HTTP 200
+  ok P3/P4: venda marcada como desconhecida
+  ok P3: a venda omitida consumiu exatamente um assento
+  ok P3: venda incerta não foi registrada como confirmada
+
+== P5. Bônus pendente é entregue uma única vez após a recuperação
+  ok P1: queda do Fidelity (0.578409s)
+  ok P5: venda continua confirmada
+  ok P5: venda confirmada declara o estado degradado do bônus
+  ok P5: exatamente um assento foi consumido
+  ok P5: venda confirmada foi persistida
+  ok P5: venda persistida tem o correlation ID da compra
+  aguardando a recuperação do Fidelity...
+  ok P5: Fidelity voltou a responder
+  desativando a falha contínua para permitir a entrega pendente...
+  ok P5: bônus creditado uma vez com o mesmo correlation ID
+
+== P7. Circuit Breaker falha rápido, limita chamadas e recupera
+  ok P7: falha persistente retorna HTTP 503
+  ok P7: chamada afetada responde antes de 2s (0.959175s)
+  ok P7: falha persistente retorna HTTP 503
+  ok P7: chamada afetada responde antes de 2s (0.909205s)
+  ok P7: circuito de GET /flight abriu
+  ok P7: chamadas externas limitadas ao limiar
+  ok P7: circuito aberto rejeita a chamada
+  ok P7: circuito aberto responde rapidamente (0.005101s)
+  ok P7: circuito aberto rejeita a chamada
+  ok P7: circuito aberto responde rapidamente (0.004140s)
+  ok P7: circuito aberto rejeita a chamada
+  ok P7: circuito aberto responde rapidamente (0.004429s)
+  ok P7: circuito aberto não chama mais a dependência
+  ok P7: rejeições do circuito foram contabilizadas
+  ok P7: AirlinesHub recuperado
+  ok P7: compra volta a funcionar após a recuperação
+  ok P7: sondagem bem-sucedida fecha o circuito
+
+== P6. Compra possível com o catálogo lento
+  ok P6: dados válidos do catálogo foram carregados
+  ok P6: compra continua possível com GET /flight lento
+  ok P1/P6: compra com catálogo lento (1.487394s)
+  ok P6: resposta declara o fallback do catálogo
+  ok P6: preço corresponde ao dado válido previamente carregado
+  ok P6: compra degradada foi persistida
+
+Resumo: 46 passaram, 0 falharam
