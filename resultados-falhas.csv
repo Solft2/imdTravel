@@ -1,5 +1,0 @@
-fault,http_status,duration_s,flight,day,seats_before,seats_after,sales_before,sales_after,rate,value_usd,value_brl,points_before,points_after
-flight,201,3.746893,IMD100,2026-12-01,20,19,55,56,5.4969,350.5,1926.66,0,350
-sell,000,5.000635,IMD100,2026-12-01,20,19,56,56,,,,0,0
-convert,201,0.865525,IMD100,2026-12-01,20,19,56,57,0,350.5,0,0,350
-bonus,500,0.815825,IMD100,2026-12-01,19,18,57,57,,,,0,unavailable
