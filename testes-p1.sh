@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# testes.sh — verificação funcional do IMDTravel pelo lado de fora.
+# testes-p1.sh — verificação funcional do IMDTravel pelo lado de fora.
 #
 # Faz requisições reais ao POST /buyTicket e ao GET /sales e confere o resultado
 # contra o estoque do AirlinesHub e os pontos do Fidelity. Não é o roteiro de
@@ -8,9 +8,9 @@
 # especificação pede quando tudo está sadio, mais um caso de falha opcional.
 #
 # Uso:
-#   ./testes.sh                 testa o sistema que já está no ar
-#   ./testes.sh --reiniciar     derruba tudo, apaga o volume e sobe do zero antes
-#   ./testes.sh --com-falhas    inclui o teste com o Fidelity parado (pode levar minutos)
+#   ./testes-p1.sh                 testa o sistema que já está no ar
+#   ./testes-p1.sh --reiniciar     derruba tudo, apaga o volume e sobe do zero antes
+#   ./testes-p1.sh --com-falhas    inclui o teste com o Fidelity parado (pode levar minutos)
 #
 # Os testes não dependem de o sistema estar limpo: escolhem pares (voo, dia) com
 # assentos livres e conferem diferenças (antes × depois), não valores absolutos.
@@ -155,7 +155,7 @@ fi
 PROJETO="$(docker compose config --format json 2>/dev/null | jq -r '.name // empty')"
 [ -n "$PROJETO" ] || {
     echo "Nenhum arquivo de compose nesta pasta ($(pwd))." >&2
-    echo "Rode o testes.sh na pasta do docker-compose.yml, ou use COMPOSE_FILE=<arquivo>." >&2
+    echo "Rode o testes-p1.sh na pasta do docker-compose.yml, ou use COMPOSE_FILE=<arquivo>." >&2
     exit 2
 }
 NO_AR="$(docker compose ps --status running --services 2>/dev/null)"
@@ -173,10 +173,10 @@ if [ -n "$FALTAM" ]; then
         echo "$OUTROS" | while IFS='|' read -r p dir arq; do
             echo "  projeto '$p', subido em $dir com $(basename "$arq")" >&2
         done
-        echo "Rode o testes.sh nessa pasta (com COMPOSE_FILE=<arquivo>, se não for o docker-compose.yml)," >&2
+        echo "Rode o testes-p1.sh nessa pasta (com COMPOSE_FILE=<arquivo>, se não for o docker-compose.yml)," >&2
         echo "ou derrube aquele sistema e suba este: docker compose up -d --wait" >&2
     else
-        echo "Suba o sistema com: docker compose up -d --wait   (ou rode ./testes.sh --reiniciar)" >&2
+        echo "Suba o sistema com: docker compose up -d --wait   (ou rode ./testes-p1.sh --reiniciar)" >&2
     fi
     exit 1
 fi
