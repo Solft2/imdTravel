@@ -8,9 +8,9 @@
 # especificação pede quando tudo está sadio, mais um caso de falha opcional.
 #
 # Uso:
-#   ./testes-p1.sh                 testa o sistema que já está no ar
-#   ./testes-p1.sh --reiniciar     derruba tudo, apaga o volume e sobe do zero antes
-#   ./testes-p1.sh --com-falhas    inclui o teste com o Fidelity parado (pode levar minutos)
+#   bash ./evidencias/testes-p1.sh                 testa o sistema que já está no ar
+#   bash ./evidencias/testes-p1.sh --reiniciar     derruba tudo, apaga o volume e sobe do zero antes
+#   bash ./evidencias/testes-p1.sh --com-falhas    inclui o teste com o Fidelity parado (pode levar minutos)
 #
 # Os testes não dependem de o sistema estar limpo: escolhem pares (voo, dia) com
 # assentos livres e conferem diferenças (antes × depois), não valores absolutos.
@@ -32,12 +32,13 @@ for arg in "$@"; do
     esac
 done
 
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$SCRIPT_DIR"
 
-# Numa pasta com só o compose do Docker Hub (sem docker-compose.yml), usa ele.
-if [ -z "${COMPOSE_FILE:-}" ] && [ ! -f docker-compose.yml ] && [ ! -f compose.yaml ] \
-        && [ -f docker-compose.hub.yml ]; then
-    export COMPOSE_FILE=docker-compose.hub.yml
+# Por padrão, usa o Compose do Hub na raiz, independentemente do diretório atual.
+if [ -z "${COMPOSE_FILE:-}" ] && [ -f "$PROJECT_ROOT/docker-compose.hub.yml" ]; then
+    export COMPOSE_FILE="$PROJECT_ROOT/docker-compose.hub.yml"
 fi
 
 TMP="$(mktemp -d)"
@@ -149,13 +150,11 @@ if [ "$REINICIAR" = 1 ]; then
     }
 fi
 
-# O script fala com o IMDTravel pela porta e com os outros três por `docker compose exec`,
-# que procura os containers do projeto compose desta pasta. Se o sistema no ar foi subido
-# noutra pasta (ou com outro arquivo de compose), a porta responde mas o exec não acha nada.
+# O script fala com o IMDTravel pela porta e com os outros três por `docker compose exec`.
 PROJETO="$(docker compose config --format json 2>/dev/null | jq -r '.name // empty')"
 [ -n "$PROJETO" ] || {
-    echo "Nenhum arquivo de compose nesta pasta ($(pwd))." >&2
-    echo "Rode o testes-p1.sh na pasta do docker-compose.yml, ou use COMPOSE_FILE=<arquivo>." >&2
+    echo "Nenhum projeto Compose encontrado para ${COMPOSE_FILE:-o diretório atual}." >&2
+    echo "Verifique o arquivo de compose ou defina COMPOSE_FILE=<arquivo>." >&2
     exit 2
 }
 NO_AR="$(docker compose ps --status running --services 2>/dev/null)"
@@ -164,7 +163,7 @@ for s in imdtravel airlineshub exchange fidelity; do
     echo "$NO_AR" | grep -qx "$s" || FALTAM="$FALTAM $s"
 done
 if [ -n "$FALTAM" ]; then
-    echo "Serviços do projeto compose '$PROJETO' (pasta $(pwd)) que não estão no ar:$FALTAM" >&2
+    echo "Serviços do projeto compose '$PROJETO' que não estão no ar:$FALTAM" >&2
     OUTROS="$(docker ps --filter label=com.docker.compose.service=imdtravel \
         --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' \
         | grep -v "^$PROJETO|")"
@@ -173,10 +172,10 @@ if [ -n "$FALTAM" ]; then
         echo "$OUTROS" | while IFS='|' read -r p dir arq; do
             echo "  projeto '$p', subido em $dir com $(basename "$arq")" >&2
         done
-        echo "Rode o testes-p1.sh nessa pasta (com COMPOSE_FILE=<arquivo>, se não for o docker-compose.yml)," >&2
-        echo "ou derrube aquele sistema e suba este: docker compose up -d --wait" >&2
+        echo "Verifique COMPOSE_FILE e use o arquivo que corresponde ao sistema que deseja testar." >&2
+        echo "Ou derrube aquele sistema e suba este: docker compose up -d --wait" >&2
     else
-        echo "Suba o sistema com: docker compose up -d --wait   (ou rode ./testes-p1.sh --reiniciar)" >&2
+        echo "Suba o sistema com: docker compose up -d --wait   (ou rode bash ./evidencias/testes-p1.sh --reiniciar)" >&2
     fi
     exit 1
 fi

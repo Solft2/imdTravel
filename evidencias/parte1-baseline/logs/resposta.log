@@ -1,0 +1,27 @@
+# Extracted log excerpt from evidencias/parte1-baseline/resultados-baseline-resposta.txt
+00:52:04.202  airlineshub  requisicao.recebida  /flight?flight=IMD200&day=2026-12-05
+00:52:04.244  airlineshub  resposta.enviada  ms=43  /flight?flight=IMD200&day=2026-12-05  status=200
+00:52:04.272  exchange  requisicao.recebida  /convert
+00:52:04.273  exchange  falha.disparada  tipo=resposta
+00:52:04.302  exchange  falha.corrupcao  variante=absurdo rateEnviado=5499.6
+00:52:04.305  exchange  falha.aplicada  ms=0  tipo=resposta
+00:52:04.305  exchange  resposta.enviada  ms=33  /convert  status=200
+00:52:04.317  airlineshub  requisicao.recebida  /sell
+00:52:04.937  airlineshub  resposta.enviada  ms=619  /sell  status=201
+00:52:04.950  fidelity  requisicao.recebida  /bonus
+00:52:05.021  fidelity  resposta.enviada  ms=72  /bonus  status=201
+00:52:04.273  cen1796259110-1  falha.disparada  fimJanela=00:52:04.272
+00:52:04.302  cen1796259110-1  falha.corrupcao  variante=absurdo
+00:52:04.305  cen1796259110-1  falha.aplicada  ms=0  disparou=true  fimJanela=00:52:04.272
+00:52:05.097  cen1796259110-2  falha.disparada  fimJanela=00:52:05.097
+00:52:05.098  cen1796259110-2  falha.aplicada  ms=0  disparou=true  fimJanela=00:52:05.097
+00:52:05.098  cen1796259110-2  falha.corrupcao  variante=absurdo
+00:52:06.099  cen1796259110-3  falha.disparada  fimJanela=00:52:06.098
+00:52:06.100  cen1796259110-3  falha.aplicada  ms=0  disparou=true  fimJanela=00:52:06.098
+00:52:06.100  cen1796259110-3  falha.corrupcao  variante=zero
+00:52:07.101  cen1796259110-4  falha.disparada  fimJanela=00:52:07.101
+00:52:07.103  cen1796259110-4  falha.aplicada  ms=0  disparou=true  fimJanela=00:52:07.101
+00:52:07.103  cen1796259110-4  falha.corrupcao  variante=nao_numerico
+00:52:08.104  cen1796259110-5  falha.disparada  fimJanela=00:52:08.104
+00:52:08.106  cen1796259110-5  falha.aplicada  ms=0  disparou=true  fimJanela=00:52:08.104
+00:52:08.106  cen1796259110-5  falha.corrupcao  variante=zero

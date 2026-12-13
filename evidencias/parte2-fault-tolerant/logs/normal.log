@@ -1,0 +1,9 @@
+# Extracted log excerpt from evidencias/parte2-fault-tolerant/resultados-fault-tolerant-normal.txt
+19:58:30.320  airlineshub  requisicao.recebida  /flight?flight=IMD200&day=2026-12-05
+19:58:30.359  airlineshub  resposta.enviada  ms=40  /flight?flight=IMD200&day=2026-12-05  status=200
+19:58:30.369  exchange  requisicao.recebida  /convert
+19:58:30.393  exchange  resposta.enviada  ms=25  /convert  status=200
+19:58:30.409  airlineshub  requisicao.recebida  /sell
+19:58:30.890  airlineshub  resposta.enviada  ms=480  /sell  status=201
+19:58:30.974  fidelity  requisicao.recebida  /bonus
+19:58:31.020  fidelity  resposta.enviada  ms=47  /bonus  status=201

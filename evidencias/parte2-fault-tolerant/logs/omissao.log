@@ -1,0 +1,12 @@
+# Extracted log excerpt from evidencias/parte2-fault-tolerant/resultados-fault-tolerant-omissao.txt
+21:21:36.416  airlineshub  requisicao.recebida  /flight?flight=IMD200&day=2026-12-05
+21:21:36.436  airlineshub  resposta.enviada  ms=20  /flight?flight=IMD200&day=2026-12-05  status=200
+21:21:36.447  exchange  requisicao.recebida  /convert
+21:21:36.470  exchange  resposta.enviada  ms=24  /convert  status=200
+21:21:36.484  airlineshub  requisicao.recebida  /sell
+21:21:36.485  airlineshub  falha.disparada  tipo=omissao
+21:21:37.238  airlineshub  falha.aplicada  ms=4246  statusOmitido=201  tipo=omissao
+21:21:36.485  cen1797110482-1  falha.disparada  fimJanela=21:21:41.484
+21:21:37.238  cen1797110482-1  falha.aplicada  ms=4246  disparou=true  fimJanela=21:21:41.484
+21:21:38.093  cen1797110482-2  falha.aplicada  ms=3391  disparou=false  fimJanela=21:21:41.484
+21:21:39.217  cen1797110482-3  falha.aplicada  ms=2267  disparou=false  fimJanela=21:21:41.484

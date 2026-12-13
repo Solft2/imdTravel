@@ -3,10 +3,12 @@
 # Testes funcionais de tolerância a falhas da Parte 2 (P1–P7).
 # Recria containers, mas não apaga o volume persistente de vendas.
 #
-# Uso: ./testes-p2.sh
+# Uso: bash ./evidencias/testes-p2.sh
 
 set -u
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$SCRIPT_DIR"
 
 IMDTRAVEL="${IMDTRAVEL:-http://localhost:${IMDTRAVEL_HOST_PORT:-8080}}"
 IMAGE_TAG="${IMAGE_TAG:-parte2}"
@@ -20,9 +22,9 @@ CIRCUIT_BREAKER_FAILURE_THRESHOLD="${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-2}"
 CIRCUIT_BREAKER_OPEN_DURATION_MS="${CIRCUIT_BREAKER_OPEN_DURATION_MS:-5000}"
 CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS="${CIRCUIT_BREAKER_MAX_CONCURRENT_CALLS:-4}"
 
-if [ -z "${COMPOSE_FILE:-}" ] && [ ! -f docker-compose.yml ] \
-        && [ ! -f compose.yaml ] && [ -f docker-compose.hub.yml ]; then
-    export COMPOSE_FILE=docker-compose.hub.yml
+# Por padrão, usa o Compose do Hub na raiz, independentemente do diretório atual.
+if [ -z "${COMPOSE_FILE:-}" ] && [ -f "$PROJECT_ROOT/docker-compose.hub.yml" ]; then
+    export COMPOSE_FILE="$PROJECT_ROOT/docker-compose.hub.yml"
 fi
 
 for cmd in docker curl jq awk seq; do

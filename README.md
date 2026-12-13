@@ -16,6 +16,11 @@ O projeto utiliza `RestClient` para comunicar-se com os serviços externos
 `airlineshub`, `exchange` e `fidelity`. Um filtro gera ou propaga o
 `X-Correlation-Id` entre as requisições e as vendas.
 
+## Apresentação e relatório
+
+- [Vídeo de apresentação do projeto](https://drive.google.com/file/d/1VxWPS4nCStK_hNWiRQMz5JWyJiInBi8-/view?usp=sharing)
+- [Relatório IMDTravel (PDF)](<./Relatorio IMDtravel.pdf>)
+
 ## Prazo máximo das compras (P1)
 
 As chamadas HTTP externas têm timeouts de conexão e leitura individuais,
@@ -164,13 +169,13 @@ carga.
 
 | Propriedade | Estratégia / padrão adotado | Código | Evidência |
 |---|---|---|---|
-| **P1 – Prazo total** | **Limiar Realista (Realistic Threshold):** timeouts por chamada e orçamento agregado, com margem para processamento interno | [`RestClientConfig.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/config/RestClientConfig.java) | `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires`, `#acceptsTimeoutsWithinTheFourSecondExternalBudget`, `#rejectsTimeoutsThatExceedTheFourSecondExternalBudget`; `./testes-p2.sh` mede respostas com dependências pausadas e falhas injetadas |
-| **P2 – Nenhum valor inválido** | **Verificação Completa de Parâmetros (Complete Parameter Checking):** validar a cotação em [5.00, 6.00] antes de vender; usar apenas fallback válido ou não vender | [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `ExchangeClientTest#rejectsRateBelowMinimum`, `#rejectsRateAboveMaximum`; `BuyTicketServiceTest#rejectsInvalidExchangeRateBeforeSellingOrRecording`; `./testes-p2.sh` |
+| **P1 – Prazo total** | **Limiar Realista (Realistic Threshold):** timeouts por chamada e orçamento agregado, com margem para processamento interno | [`RestClientConfig.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/config/RestClientConfig.java) | `RestClientConfigTest#stopsWaitingWhenReadTimeoutExpires`, `#acceptsTimeoutsWithinTheFourSecondExternalBudget`, `#rejectsTimeoutsThatExceedTheFourSecondExternalBudget`; `evidencias/testes-p2.sh` mede respostas com dependências pausadas e falhas injetadas |
+| **P2 – Nenhum valor inválido** | **Verificação Completa de Parâmetros (Complete Parameter Checking):** validar a cotação em [5.00, 6.00] antes de vender; usar apenas fallback válido ou não vender | [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `ExchangeClientTest#rejectsRateBelowMinimum`, `#rejectsRateAboveMaximum`; `BuyTicketServiceTest#rejectsInvalidExchangeRateBeforeSellingOrRecording`; `evidencias/testes-p2.sh` |
 | **P3 – No máximo um assento** | **Limite de Tentativas (Limit Retries):** não repetir `/sell` após resultado incerto; uma única tentativa evita consumir outro assento | [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketServiceTest#returnsUnknownSaleWhenSellCommunicationFailsWithoutRetryingOrRecording`, `#returnsUnknownSaleWhenSellConnectionClosesAfterTheSale`; `BuyTicketControllerTest#returnsOkWhenSaleOutcomeIsUnknown` |
 | **P4 – Resposta honesta** | **Acknowledgement** e **Manipulador de Erros (Error Handler):** distinguir venda confirmada (`201`) de resultado desconhecido (`200`) e declarar degradações | [`BuyTicketController.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/controller/BuyTicketController.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `BuyTicketControllerTest#returnsCreatedWhenSaleIsConfirmed`, `#returnsOkWhenSaleOutcomeIsUnknown`; `BuyTicketServiceTest#returnsPendingDegradationWhenBonusProcessingLeavesBonusPending`, `#reportsUnknownBonusAsUnknownDegradation` |
-| **P5 – Fidelity não essencial** | **Trabalho Adiável (Deferrable Work)**, **Roll-Forward**, **Checkpoint** e **O que Salvar (What to Save):** persistir o bônus pendente e reconciliar pelo correlation ID antes de repetir entrega ambígua | [`PendingBonusRepository.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/PendingBonusRepository.java), [`BonusProcessingService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BonusProcessingService.java), [`FidelityClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/FidelityClient.java) | `FidelityClientTest#getsPointsLedgerForUser`, `BonusProcessingServiceTest#completesAmbiguousDeliveryWithoutResendingWhenLedgerContainsCorrelationId`, `#retriesAfterThePointsLedgerConfirmsAnAbruptlyClosedRequestWasNotApplied`; `./testes-p2.sh` |
-| **P6 – Compra possível sob Tempo e Resposta** | **Atravessar os Transientes (Riding Over Transients)** e **Dado Marcado (Marked Data):** usar cache validado dentro da idade máxima e sinalizar a compra degradada | [`AirlinesHubClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/AirlinesHubClient.java), [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `AirlinesHubClientTest#doesNotUseExpiredCachedFlightFallback`, `ExchangeClientTest#doesNotUseRateWhoseSourceTimestampIsOlderThanMaxAge`, `BuyTicketServiceTest#completesWithCatalogAndExchangeFallbackData`; `./testes-p2.sh` |
-| **P7 – Falha rápida** | **Controles Automáticos Protetivos (Protective Automatic Controls)**, **Descartar Carga (Shed Load)** e **Limiar Realista (Realistic Threshold):** implementar circuit breaker, sondagem half-open e limite de chamadas concorrentes | [`CircuitBreaker.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/CircuitBreaker.java), [`DependencyCircuitBreakers.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/DependencyCircuitBreakers.java) | `CircuitBreakerTest`; `GET /status`; `./testes-p2.sh` |
+| **P5 – Fidelity não essencial** | **Trabalho Adiável (Deferrable Work)**, **Roll-Forward**, **Checkpoint** e **O que Salvar (What to Save):** persistir o bônus pendente e reconciliar pelo correlation ID antes de repetir entrega ambígua | [`PendingBonusRepository.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/PendingBonusRepository.java), [`BonusProcessingService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BonusProcessingService.java), [`FidelityClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/FidelityClient.java) | `FidelityClientTest#getsPointsLedgerForUser`, `BonusProcessingServiceTest#completesAmbiguousDeliveryWithoutResendingWhenLedgerContainsCorrelationId`, `#retriesAfterThePointsLedgerConfirmsAnAbruptlyClosedRequestWasNotApplied`; `evidencias/testes-p2.sh` |
+| **P6 – Compra possível sob Tempo e Resposta** | **Atravessar os Transientes (Riding Over Transients)** e **Dado Marcado (Marked Data):** usar cache validado dentro da idade máxima e sinalizar a compra degradada | [`AirlinesHubClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/AirlinesHubClient.java), [`ExchangeClient.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/client/ExchangeClient.java), [`BuyTicketService.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/sales/BuyTicketService.java) | `AirlinesHubClientTest#doesNotUseExpiredCachedFlightFallback`, `ExchangeClientTest#doesNotUseRateWhoseSourceTimestampIsOlderThanMaxAge`, `BuyTicketServiceTest#completesWithCatalogAndExchangeFallbackData`; `evidencias/testes-p2.sh` |
+| **P7 – Falha rápida** | **Controles Automáticos Protetivos (Protective Automatic Controls)**, **Descartar Carga (Shed Load)** e **Limiar Realista (Realistic Threshold):** implementar circuit breaker, sondagem half-open e limite de chamadas concorrentes | [`CircuitBreaker.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/CircuitBreaker.java), [`DependencyCircuitBreakers.java`](imdtravel/src/main/java/br/ufrn/imd/imdtravel/resilience/DependencyCircuitBreakers.java) | `CircuitBreakerTest`; `GET /status`; `evidencias/testes-p2.sh` |
 
 ### Parâmetros de tolerância (P1–P7)
 
@@ -273,17 +278,18 @@ O script `testes-p1.sh` verifica o sistema executando requisições reais ao
 Os testes funcionais não dependem do sistema estar vazio: selecionam pares
 voo/dia disponíveis e comparam os estados antes e depois de cada operação.
 
-Para subir o ambiente e executar os testes:
+Da raiz do repositório, suba o ambiente e execute os testes. Os scripts
+localizam automaticamente `docker-compose.hub.yml`:
 
 ```bash
 docker compose -f docker-compose.hub.yml up -d --wait --build
-bash ./testes-p1.sh
+bash ./evidencias/testes-p1.sh
 ```
 
 Para reiniciar o ambiente apagando os dados persistidos antes do teste:
 
 ```bash
-bash ./testes-p1.sh --reiniciar
+bash ./evidencias/testes-p1.sh --reiniciar
 ```
 
 O teste opcional `--com-falhas` de `testes-p1.sh` faz parte do script da Parte
@@ -292,26 +298,46 @@ específico abaixo.
 
 ### Cenários de falha da Parte 2
 
-`cenario.sh` é o observador de cenários fornecido para executar várias compras
-sob uma falha e comparar assentos consumidos, vendas registradas e bônus
-creditados. Ele aceita `normal`, sem injeção, ou um dos quatro cenários:
+`evidencias/cenario.sh` é o observador de cenários fornecido para executar
+várias compras sob uma falha e comparar assentos consumidos, vendas registradas
+e bônus creditados. Ele aceita `normal`, sem injeção, ou um dos quatro cenários:
 
-| Cenário | Falha injetada | Padrão |
-|---|---|---|
-| `tempo` | atraso em `GET /flight` | `p=1`, `ttlSec=3` |
-| `omissao` | resposta omitida em `POST /sell` | `p=1`, `ttlSec=5` |
-| `resposta` | resposta inválida em `GET /convert` | `p=1`, `ttlSec=0` |
-| `crash` | queda do Fidelity em `POST /bonus` | `p=1`, `ttlSec=10` |
+| Parâmetro | Valor usado nos relatórios | Significado |
+|---|---:|---|
+| Compras por cenário | 5 | Quantidade padrão |
+| `INTERVALO` | 1 s | Tempo entre disparos |
+| Voo/data | `IMD200` / `2026-12-05` | Par usado em todas as execuções |
+| `normal`: falha | nenhuma (`p=0`, `ttlSec=0`) | Linha de comparação sem injeção |
+| `tempo`: `p` / `ttlSec` | 1 / 3 s | Falha de Tempo em `GET /flight` |
+| `omissao`: `p` / `ttlSec` | 1 / 5 s | Omissão em `POST /sell` |
+| `resposta`: `p` / `ttlSec` | 1 / 0 s | Resposta inválida em `GET /convert` |
+| `crash`: `p` / `ttlSec` | 1 / 10 s | Crash em `POST /bonus` |
+| Imagens de dependência | `IMAGE_TAG=parte2` | Serviços com injeção de falhas |
 
-Execute um cenário por vez; o último argumento define quantas compras disparar
-(padrão: 5):
+Execute da raiz do repositório, um cenário por vez:
 
 ```bash
-./cenario.sh normal
-./cenario.sh tempo
-./cenario.sh omissao 1 5 5
-./cenario.sh resposta
-./cenario.sh crash
+bash ./evidencias/cenario.sh normal
+bash ./evidencias/cenario.sh tempo
+bash ./evidencias/cenario.sh omissao
+bash ./evidencias/cenario.sh resposta
+bash ./evidencias/cenario.sh crash
+```
+
+Para salvar uma saída por cenário na pasta da versão FAULT-TOLERANT:
+
+```bash
+set -o pipefail
+bash ./evidencias/cenario.sh normal \
+  | tee evidencias/parte2-fault-tolerant/resultados-fault-tolerant-normal.txt
+bash ./evidencias/cenario.sh tempo \
+  | tee evidencias/parte2-fault-tolerant/resultados-fault-tolerant-tempo.txt
+bash ./evidencias/cenario.sh omissao \
+  | tee evidencias/parte2-fault-tolerant/resultados-fault-tolerant-omissao.txt
+bash ./evidencias/cenario.sh resposta \
+  | tee evidencias/parte2-fault-tolerant/resultados-fault-tolerant-resposta.txt
+bash ./evidencias/cenario.sh crash \
+  | tee evidencias/parte2-fault-tolerant/resultados-fault-tolerant-crash.txt
 ```
 
 O script recria os três serviços de dependência (reiniciando o estoque), ativa
@@ -319,23 +345,40 @@ somente a falha escolhida, reinicia o IMDTravel para limpar conexões e cache DN
 dispara as compras para o mesmo voo/data/usuário e imprime o balanço e os logs
 correlacionados. Por padrão, desliga a falha ao terminar; `MANTER=1` mantém a
 falha ligada. As variáveis `INTERVALO` e `MANTER` podem ser definidas no
-ambiente. A saída é texto, não CSV; para guardar evidência:
+ambiente. A saída é texto, não CSV.
+
+O script não reconstrói o container do IMDTravel. Para executar sobre a versão
+FAULT-TOLERANT, suba o Compose a partir da raiz do repositório, com as imagens
+de dependência da Parte 2:
 
 ```bash
-./cenario.sh crash | tee resultados-crash.txt
+IMAGE_TAG=parte2 docker compose -f docker-compose.hub.yml up -d --wait --build
 ```
 
-O script não reconstrói o container do IMDTravel. Antes de executá-lo, suba o
-Compose com o código que deseja medir:
+Para repetir a medição da BASELINE, execute os comandos a partir da raiz do
+repositório e use o snapshot `fe9152e` (código Part 1 com
+Compose e `cenario.sh` já preparados) num worktree separado. A tag `IMAGE_TAG`
+seleciona as imagens das dependências; o código do IMDTravel é sempre compilado
+localmente pelo Compose:
 
 ```bash
-docker compose -f docker-compose.hub.yml up -d --wait --build
+MAIN_REPO="$(pwd)"
+git worktree add ../imdtravel-baseline fe9152e
+cd ../imdtravel-baseline
+IMAGE_TAG=parte2 docker compose -f docker-compose.hub.yml up -d --wait --build
+mkdir -p "$MAIN_REPO/evidencias/parte1-baseline"
+set -o pipefail
+bash ./cenario.sh normal | tee "$MAIN_REPO/evidencias/parte1-baseline/resultados-baseline-normal.txt"
+bash ./cenario.sh tempo | tee "$MAIN_REPO/evidencias/parte1-baseline/resultados-baseline-tempo.txt"
+bash ./cenario.sh omissao | tee "$MAIN_REPO/evidencias/parte1-baseline/resultados-baseline-omissao.txt"
+bash ./cenario.sh resposta | tee "$MAIN_REPO/evidencias/parte1-baseline/resultados-baseline-resposta.txt"
+bash ./cenario.sh crash | tee "$MAIN_REPO/evidencias/parte1-baseline/resultados-baseline-crash.txt"
 ```
 
-Para registrar resultados da `BASELINE`, use o código dessa versão e
-reconstrua o serviço antes de rodar o cenário; para comparar P1–P7, use o código
-atual. Guarde as saídas separadamente. A tag `IMAGE_TAG` seleciona as imagens
-das dependências e não troca o código local do IMDTravel.
+Os relatórios já coletados estão em `evidencias/parte1-baseline/` e
+`evidencias/parte2-fault-tolerant/`. Cada versão tem um trecho dos logs
+correlacionados em sua subpasta `logs/`; esses trechos também aparecem no fim
+da saída completa de cada execução.
 
 ### Testes de tolerância a falhas da Parte 2 (P1–P7)
 
@@ -348,10 +391,18 @@ do Fidelity (P5), fallback do catálogo lento com idade limitada (P6) e falha
 rápida com recuperação automática do Circuit Breaker (P7). Em falha de P5,
 imprime logs recentes do IMDTravel para ajudar no diagnóstico.
 
-Execute manualmente com o Docker Compose disponível:
+Execute da raiz do repositório com o Docker Compose disponível:
 
 ```bash
-./testes-p2.sh
+bash ./evidencias/testes-p2.sh
+```
+
+Para registrar também a saída integral do runner:
+
+```bash
+set -o pipefail
+bash ./evidencias/testes-p2.sh 2>&1 \
+  | tee evidencias/parte2-fault-tolerant/resultados-testes-p2.txt
 ```
 
 O runner recria os containers durante os cenários e, ao terminar, tenta deixá-

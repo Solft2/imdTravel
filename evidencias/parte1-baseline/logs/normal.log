@@ -1,0 +1,9 @@
+# Extracted log excerpt from evidencias/parte1-baseline/resultados-baseline-normal.txt
+00:46:57.388  airlineshub  requisicao.recebida  /flight?flight=IMD200&day=2026-12-05
+00:46:57.417  airlineshub  resposta.enviada  ms=29  /flight?flight=IMD200&day=2026-12-05  status=200
+00:46:57.440  exchange  requisicao.recebida  /convert
+00:46:57.464  exchange  resposta.enviada  ms=25  /convert  status=200
+00:46:57.479  airlineshub  requisicao.recebida  /sell
+00:46:58.226  airlineshub  resposta.enviada  ms=747  /sell  status=201
+00:46:58.238  fidelity  requisicao.recebida  /bonus
+00:46:58.310  fidelity  resposta.enviada  ms=73  /bonus  status=201

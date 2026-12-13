@@ -1,0 +1,17 @@
+# Extracted log excerpt from evidencias/parte2-fault-tolerant/resultados-fault-tolerant-tempo.txt
+19:59:07.963  airlineshub  requisicao.recebida  /flight?flight=IMD200&day=2026-12-05
+19:59:07.964  airlineshub  falha.aplicada  ms=3000  tipo=tempo
+19:59:07.964  airlineshub  falha.disparada  tipo=tempo
+19:59:08.871  exchange  requisicao.recebida  /convert
+19:59:08.903  exchange  resposta.enviada  ms=33  /convert  status=200
+19:59:08.923  airlineshub  requisicao.recebida  /sell
+19:59:09.555  airlineshub  resposta.enviada  ms=632  /sell  status=201
+19:59:09.649  fidelity  requisicao.recebida  /bonus
+19:59:09.699  fidelity  resposta.enviada  ms=50  /bonus  status=201
+19:59:10.975  airlineshub  resposta.enviada  ms=3012  /flight?flight=IMD200&day=2026-12-05  status=200
+19:59:07.964  cen1797105534-1  falha.aplicada  ms=3000  disparou=true  fimJanela=19:59:10.964
+19:59:07.964  cen1797105534-1  falha.disparada  fimJanela=19:59:10.964
+19:59:08.894  cen1797105534-2  falha.aplicada  ms=2070  disparou=false  fimJanela=19:59:10.964
+19:59:12.554  cen1797105534-leitura  falha.aplicada  ms=3000  disparou=true  fimJanela=19:59:15.554
+19:59:12.554  cen1797105534-leitura  falha.disparada  fimJanela=19:59:15.554
+19:59:12.554  cen1797105534-leitura  falha.janela.fechada  fimJanela=19:59:10.964

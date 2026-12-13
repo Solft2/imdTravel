@@ -1,0 +1,20 @@
+# Extracted log excerpt from evidencias/parte1-baseline/resultados-baseline-omissao.txt
+00:48:46.492  airlineshub  requisicao.recebida  /flight?flight=IMD200&day=2026-12-05
+00:48:46.511  airlineshub  resposta.enviada  ms=18  /flight?flight=IMD200&day=2026-12-05  status=200
+00:48:46.535  exchange  requisicao.recebida  /convert
+00:48:46.559  exchange  resposta.enviada  ms=24  /convert  status=200
+00:48:46.574  airlineshub  requisicao.recebida  /sell
+00:48:46.575  airlineshub  falha.disparada  tipo=omissao
+00:48:47.295  airlineshub  falha.aplicada  ms=4279  statusOmitido=201  tipo=omissao
+00:48:51.575  airlineshub  resposta.omitida  ms=5000  /sell  statusOmitido=201
+00:48:46.575  cen1796258912-1  falha.disparada  fimJanela=00:48:51.574
+00:48:47.295  cen1796258912-1  falha.aplicada  ms=4279  disparou=true  fimJanela=00:48:51.574
+00:48:47.778  cen1796258912-2  falha.aplicada  ms=3796  disparou=false  fimJanela=00:48:51.574
+00:48:49.190  cen1796258912-3  falha.aplicada  ms=2384  disparou=false  fimJanela=00:48:51.574
+00:48:50.235  cen1796258912-4  falha.aplicada  ms=1339  disparou=false  fimJanela=00:48:51.574
+00:48:50.739  cen1796258912-5  falha.aplicada  ms=836  disparou=false  fimJanela=00:48:51.574
+00:48:51.575  cen1796258912-1  resposta.omitida  ms=5000
+00:48:51.575  cen1796258912-2  resposta.omitida  ms=4175
+00:48:51.575  cen1796258912-3  resposta.omitida  ms=3174
+00:48:51.575  cen1796258912-4  resposta.omitida  ms=2172
+00:48:51.575  cen1796258912-5  resposta.omitida  ms=1170

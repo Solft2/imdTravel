@@ -1,0 +1,16 @@
+# Extracted log excerpt from evidencias/parte2-fault-tolerant/resultados-fault-tolerant-crash.txt
+20:01:41.666  airlineshub  requisicao.recebida  /flight?flight=IMD200&day=2026-12-05
+20:01:41.695  airlineshub  resposta.enviada  ms=29  /flight?flight=IMD200&day=2026-12-05  status=200
+20:01:41.704  exchange  requisicao.recebida  /convert
+20:01:41.734  exchange  resposta.enviada  ms=31  /convert  status=200
+20:01:41.749  airlineshub  requisicao.recebida  /sell
+20:01:42.153  airlineshub  resposta.enviada  ms=403  /sell  status=201
+20:01:42.243  fidelity  falha.disparada  tipo=crash
+20:01:42.243  fidelity  requisicao.recebida  /bonus
+20:01:42.244  fidelity  falha.aplicada  ms=0  tipo=crash
+20:01:42.245  fidelity  resposta.omitida  ms=2  /bonus  statusOmitido=200
+20:01:42.243  cen1797105688-1  falha.disparada  fimJanela=20:01:52.243
+20:01:42.244  cen1797105688-1  falha.aplicada  ms=0  disparou=true  fimJanela=20:01:52.243
+20:01:42.245  cen1797105688-1  resposta.omitida  ms=2
+20:01:42.249  -  falha.crash.inicio  fimJanela=20:01:52.243
+20:01:52.247  -  falha.crash.fim  ms=10003

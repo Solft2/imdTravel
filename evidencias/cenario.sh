@@ -4,8 +4,8 @@
 # do modelo.
 #
 # Uso:
-#   ./cenario.sh normal                          sem falha nenhuma
-#   ./cenario.sh <falha> [p] [ttlSec] [compras]  com uma falha ligada
+#   bash ./evidencias/cenario.sh normal                          sem falha nenhuma
+#   bash ./evidencias/cenario.sh <falha> [p] [ttlSec] [compras]  com uma falha ligada
 #
 #   falha     endpoint      serviço      padrão (p, ttlSec)
 #   tempo     GET /flight   AirlinesHub  1, 3
@@ -36,25 +36,24 @@
 
 set -u
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_FILE="$SCRIPT_DIR/$(basename "$0")"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 IMDTRAVEL="${IMDTRAVEL:-http://localhost:${IMDTRAVEL_HOST_PORT:-8080}}"
 INTERVALO="${INTERVALO:-1}"
 MANTER="${MANTER:-0}"
 VOO="IMD200"
 DIA="2026-12-05"
 
-cd "$(dirname "$0")"
+cd "$SCRIPT_DIR"
 
-# Numa pasta com só o compose do Docker Hub (sem docker-compose.yml), usa ele.
-if [ -z "${COMPOSE_FILE:-}" ] && [ ! -f docker-compose.yml ] && [ ! -f compose.yaml ] \
-        && [ -f docker-compose.hub.yml ]; then
-    export COMPOSE_FILE=docker-compose.hub.yml
+# Por padrão, usa o Compose do Hub na raiz, independentemente do diretório atual.
+if [ -z "${COMPOSE_FILE:-}" ] && [ -f "$PROJECT_ROOT/docker-compose.hub.yml" ]; then
+    export COMPOSE_FILE="$PROJECT_ROOT/docker-compose.hub.yml"
 fi
 
-uso() { sed -n '3,35p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
-
-for dep in docker curl jq; do
-    command -v "$dep" >/dev/null 2>&1 || { echo "falta o comando: $dep" >&2; exit 2; }
-done
+uso() { sed -n '3,35p' "$SCRIPT_FILE" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 CENARIO="${1:-}"
 case "$CENARIO" in
@@ -66,6 +65,11 @@ case "$CENARIO" in
     -h|--help) uso 0 ;;
     *) echo "cenário desconhecido: '${CENARIO}'" >&2; echo >&2; uso 2 ;;
 esac
+
+for dep in docker curl jq; do
+    command -v "$dep" >/dev/null 2>&1 || { echo "falta o comando: $dep" >&2; exit 2; }
+done
+
 P="${2:-$P_PAD}"
 TTL="${3:-$TTL_PAD}"
 COMPRAS="${4:-5}"
